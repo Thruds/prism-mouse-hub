@@ -24,3 +24,5 @@ Windows x64、MSVC Build Tools、Rust 1.95。日本語表示には Windows の�
 水平・垂直を同時に変える場合は「X・Y を連動」をオンにします。数値をクリックして直接入力することもできます。
 
 UI のアイコンは [Radix Icons](https://www.radix-ui.com/icons)（MIT）を使用。ライセンスは assets/Radix-LICENSE.txt に同梱しています。
+
+ボタン、スライダー、スイッチは Radix Themes 3.2.1 の Classic 部品を透過画像として同梱し、Rust 側で操作状態と値に合わせて描画します。実行時のダウンロードは不要です。素材の生成コードは design/render_controls.py、利用条件は assets/Radix-Themes-LICENSE.txt にあります。

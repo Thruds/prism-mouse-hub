@@ -1,5 +1,7 @@
 #![cfg_attr(windows, windows_subsystem = "windows")]
+mod controls;
 mod device;
+use controls::{Control, Material};
 use device::{Change, Sensor, State};
 use eframe::egui::*;
 use std::sync::mpsc::{self, Receiver};
@@ -10,35 +12,74 @@ const BLUE: Color32 = Color32::from_rgb(28, 112, 181);
 fn text(s: impl Into<String>, n: f32, c: Color32) -> RichText {
     RichText::new(s).size(n).color(c)
 }
-fn glass() -> Frame {
-    Frame::new()
-        .fill(Color32::from_rgb(238, 248, 253))
+fn glass(ui: &mut Ui, contents: impl FnOnce(&mut Ui)) {
+    let p = ui.painter().clone();
+    let mut background = None;
+    let result = Frame::new()
         .corner_radius(18)
-        .stroke(Stroke::new(1., Color32::from_white_alpha(225)))
         .inner_margin(18)
-}
-const CYAN: Color32 = Color32::from_rgb(48, 157, 220);
-fn pill(label: &str, on: bool) -> Button<'static> {
-    Button::new(text(label, 14., if on { INK } else { MUTED }))
-        .min_size(vec2(48., 30.))
-        .corner_radius(8)
-        .fill(if on {
-            Color32::WHITE
-        } else {
-            Color32::TRANSPARENT
+        .shadow(Shadow {
+            offset: [0, 4],
+            blur: 16,
+            spread: 0,
+            color: Color32::from_black_alpha(24),
         })
-        .stroke(Stroke::NONE)
+        .stroke(Stroke::new(1., Color32::WHITE))
+        .show(ui, |ui| {
+            background = Some(ui.painter().add(Shape::Noop));
+            contents(ui);
+        });
+    let rect = result.response.rect.shrink(1.);
+    let screen = ui.ctx().screen_rect();
+    // Frost the same backdrop that lies behind each corner of the card.
+    let frost = |pt: Pos2| {
+        let pos = (pt - screen.min) / screen.size() * 2.;
+        let x = pos.x.clamp(0., 1.9999);
+        let y = pos.y.clamp(0., 1.9999);
+        let i = x as usize + 3 * y as usize;
+        let rgb = std::array::from_fn::<_, 3, _>(|ch| {
+            let top = lerp(
+                BACKDROP[i][ch] as f32..=BACKDROP[i + 1][ch] as f32,
+                x.fract(),
+            );
+            let bottom = lerp(
+                BACKDROP[i + 3][ch] as f32..=BACKDROP[i + 4][ch] as f32,
+                x.fract(),
+            );
+            lerp(lerp(top..=bottom, y.fract())..=255., 0.49) as u8
+        });
+        Color32::from_rgba_unmultiplied(rgb[0], rgb[1], rgb[2], 248)
+    };
+    let radius = 17.;
+    let inner = rect.shrink(radius);
+    let mut mesh = Mesh::default();
+    mesh.colored_vertex(rect.center(), frost(rect.center()));
+    for (i, center) in [
+        inner.right_top(),
+        inner.right_bottom(),
+        inner.left_bottom(),
+        inner.left_top(),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        for j in 0..=8 {
+            let angle = (i as f32 - 1. + j as f32 / 8.) * std::f32::consts::FRAC_PI_2;
+            let pt = center + Vec2::angled(angle) * radius;
+            mesh.colored_vertex(pt, frost(pt));
+        }
+    }
+    for i in 1..=36 {
+        mesh.add_triangle(0, i, i % 36 + 1);
+    }
+    p.set(background.unwrap(), mesh);
 }
-fn step_button(label: &str) -> Button<'static> {
-    Button::new(text(label, 18., INK))
-        .min_size(vec2(33., 33.))
-        .corner_radius(9)
-        .fill(Color32::from_rgb(217, 231, 242))
-        .stroke(Stroke::new(1., Color32::from_rgb(195, 216, 231)))
+fn pill(label: &str, on: bool) -> Control<'_> {
+    Control::new(label, on.then_some(Material::White))
 }
 fn strip(ui: &mut Ui, body: impl FnOnce(&mut Ui)) {
     Frame::new()
-        .fill(Color32::from_rgb(218, 234, 243))
+        .fill(Color32::from_rgb(222, 233, 237))
         .inner_margin(3)
         .corner_radius(11)
         .show(ui, |ui| {
@@ -63,60 +104,64 @@ fn caption(ui: &mut Ui, icon: &TextureHandle, title: &str) {
     });
 }
 fn axis_card(ui: &mut Ui, title: &str, icon: &TextureHandle, values: &[u16], value: &mut u16) {
-    glass().show(ui, |ui| {
+    glass(ui, |ui| {
         ui.set_width(ui.available_width());
         caption(ui, icon, title);
         let mut idx = values.partition_point(|v| v < value).min(values.len() - 1);
-        ui.allocate_ui_with_layout(
-            vec2(ui.available_width(), 48.),
-            Layout::left_to_right(Align::Center),
-            |ui| {
-                if ui.add_enabled(idx > 0, step_button("−")).clicked() {
-                    idx -= 1;
+        let (row, _) = ui.allocate_exact_size(vec2(ui.available_width(), 42.), Sense::hover());
+        let segment = |offset: f32, w: f32| {
+            Rect::from_min_size(
+                pos2(row.left() + offset, row.center().y - 18.),
+                vec2(w, 36.),
+            )
+        };
+        let step = |ui: &mut Ui, r: Rect, label: &str, enabled: bool| {
+            ui.scope_builder(UiBuilder::new().max_rect(r), |ui| {
+                ui.add_enabled(
+                    enabled,
+                    Control::new(label, Some(Material::Ice)).min_size(r.size()),
+                )
+            })
+            .inner
+            .clicked()
+        };
+        if step(ui, segment(0., 36.), "−", idx > 0) {
+            idx -= 1;
+        }
+        let number = segment(44., 80.);
+        let result = ui
+            .scope_builder(UiBuilder::new().max_rect(number), |ui| {
+                let editing = ui.memory(|m| m.has_focus(ui.next_auto_id()));
+                if !editing {
+                    ui.set_opacity(0.);
                 }
-                let n = ui
-                    .scope(|ui| {
-                        ui.style_mut().override_font_id = Some(FontId::proportional(28.));
-                        ui.visuals_mut().button_frame = false;
-                        ui.spacing_mut().interact_size.x = 76.;
-                        ui.add(
-                            DragValue::new(value)
-                                .range(values[0]..=values[values.len() - 1])
-                                .speed(1.)
-                                .custom_formatter(|v, _| format!("{v:.0}"))
-                                .min_decimals(0),
-                        )
-                    })
-                    .inner;
-                if n.changed() {
-                    idx = values
-                        .iter()
-                        .enumerate()
-                        .min_by_key(|(_, v)| v.abs_diff(*value))
-                        .unwrap()
-                        .0;
-                }
-                ui.label(text("DPI", 14., MUTED));
-                if ui
-                    .add_enabled(idx + 1 < values.len(), step_button("+"))
-                    .clicked()
-                {
-                    idx += 1;
-                }
-            },
-        );
-        ui.visuals_mut().widgets.inactive.bg_fill = Color32::WHITE;
-        ui.visuals_mut().widgets.inactive.fg_stroke =
-            Stroke::new(1., Color32::from_rgb(182, 212, 227));
-        ui.visuals_mut().widgets.inactive.bg_stroke =
-            Stroke::new(1., Color32::from_rgb(186, 215, 230));
-        ui.visuals_mut().selection.bg_fill = CYAN;
-        ui.spacing_mut().slider_width = ui.available_width() - 4.;
-        ui.add(
-            Slider::new(&mut idx, 0..=values.len() - 1)
-                .show_value(false)
-                .trailing_fill(true),
-        );
+                ui.style_mut().override_font_id = Some(FontId::proportional(26.));
+                ui.spacing_mut().interact_size = number.size();
+                let response = ui.add(
+                    DragValue::new(value)
+                        .range(values[0]..=values[values.len() - 1])
+                        .speed(1.)
+                        .min_decimals(0),
+                );
+                (response, editing)
+            })
+            .inner;
+        if !result.1 {
+            controls::centered(ui, number, &value.to_string(), 28., INK);
+        }
+        if result.0.changed() {
+            idx = values
+                .iter()
+                .enumerate()
+                .min_by_key(|(_, v)| v.abs_diff(*value))
+                .unwrap()
+                .0;
+        }
+        controls::centered(ui, segment(125., 28.), "DPI", 13., MUTED);
+        if step(ui, segment(161., 36.), "+", idx + 1 < values.len()) {
+            idx += 1;
+        }
+        controls::slider(ui, &mut idx, values.len() - 1);
         strip(ui, |ui| {
             for v in [400, 800, 1600] {
                 if let Ok(i) = values.binary_search(&v) {
@@ -134,39 +179,29 @@ fn toggle(ui: &mut Ui, on: &mut bool) {
     if res.clicked() {
         *on = !*on;
     }
-    ui.painter().rect_filled(
+    controls::paint(
+        ui,
+        if *on { Material::On } else { Material::Off },
         r,
-        13.,
-        if *on {
-            CYAN
-        } else {
-            Color32::from_rgb(161, 179, 193)
-        },
-    );
-    ui.painter().circle_filled(
-        pos2(
-            if *on { r.right() - 13. } else { r.left() + 13. },
-            r.center().y,
-        ),
-        10.,
         Color32::WHITE,
     );
     res.on_hover_text("水平・垂直のDPIを同時に変更");
 }
+const BACKDROP: [[u8; 3]; 9] = [
+    [255, 232, 212],
+    [251, 244, 231],
+    [211, 223, 254],
+    [250, 236, 227],
+    [238, 239, 232],
+    [229, 225, 248],
+    [250, 218, 231],
+    [237, 228, 242],
+    [193, 238, 235],
+];
 fn gradient(p: &Painter, r: Rect) {
     let mut m = Mesh::default();
-    let colors = [
-        [189, 226, 253],
-        [223, 218, 251],
-        [211, 197, 247],
-        [229, 230, 249],
-        [209, 237, 248],
-        [229, 225, 248],
-        [250, 218, 231],
-        [237, 228, 242],
-        [179, 246, 231],
-    ];
-    for (i, c) in colors.iter().enumerate() {
+
+    for (i, c) in BACKDROP.iter().enumerate() {
         m.colored_vertex(
             pos2(
                 r.left() + r.width() * (i % 3) as f32 / 2.,
@@ -288,7 +323,7 @@ impl App {
         });
         ui.add_space(14.);
         if self.tab == 2 {
-            glass().show(ui, |ui| {
+            glass(ui, |ui| {
                 ui.set_width(ui.available_width());
                 ui.heading("入力テスト");
                 ui.label("この枠の中でマウスを動かしたり、クリックしたりしてください。");
@@ -334,7 +369,7 @@ impl App {
                     for (i, s) in ["左", "中央", "右"].iter().enumerate() {
                         ui.label(format!("{s}  {} 回    ", self.clicks[i]));
                     }
-                    if ui.button("リセット").clicked() {
+                    if ui.add(pill("リセット", true)).clicked() {
                         self.clicks = [0; 3];
                         self.trail.clear();
                     }
@@ -378,7 +413,7 @@ impl App {
                 }
                 ui.add_space(8.);
                 ui.columns(2, |cols| {
-                    glass().show(&mut cols[0], |ui| {
+                    glass(&mut cols[0], |ui| {
                         ui.set_width(ui.available_width());
                         ui.set_min_height(94.);
                         caption(ui, &self.icons[1], "X・Y を連動");
@@ -397,7 +432,7 @@ impl App {
                         });
                         ui.label(text("水平と垂直の感度を一緒に変更", 13., MUTED));
                     });
-                    glass().show(&mut cols[1], |ui| {
+                    glass(&mut cols[1], |ui| {
                         ui.set_width(ui.available_width());
                         ui.set_min_height(94.);
                         caption(ui, &self.icons[3], "リフトオフディスタンス");
@@ -415,7 +450,7 @@ impl App {
                     action = Some(Change::Sensor(s.sensor.clone(), self.draft.clone()));
                 }
             } else {
-                glass().show(ui, |ui| {
+                glass(ui, |ui| {
                     ui.set_width(ui.available_width());
                     caption(ui, &self.icons[2], "ポーリングレート");
                     let hz = 125u32 << self.rate;
@@ -449,10 +484,7 @@ impl App {
             if ui
                 .add_enabled(
                     action.is_some() && !busy,
-                    Button::new(text("マウスに適用", 15., Color32::WHITE))
-                        .fill(BLUE)
-                        .corner_radius(10)
-                        .min_size(vec2(140., 38.)),
+                    Control::new("マウスに適用", Some(Material::Coral)).min_size(vec2(140., 38.)),
                 )
                 .clicked()
             {
@@ -483,7 +515,7 @@ impl eframe::App for App {
             let body = all.shrink(16.);
             let side = Rect::from_min_size(body.min, vec2(192., body.height()));
             ui.scope_builder(UiBuilder::new().max_rect(side), |ui| {
-                glass().show(ui, |ui| {
+                glass(ui, |ui| {
                     ui.set_min_size(side.size() - vec2(38., 38.));
                     ui.label(text("Prism Hub", 26., INK).strong());
                     ui.label(text("デバイス設定", 13., MUTED));
@@ -517,10 +549,14 @@ impl eframe::App for App {
                     }
                     ui.with_layout(Layout::bottom_up(Align::Min), |ui| {
                         ui.hyperlink_to(
-                            text("Radix Icons", 12., MUTED),
-                            "https://www.radix-ui.com/icons",
+                            text("Radix UI", 12., MUTED),
+                            "https://www.radix-ui.com/themes",
                         )
-                        .on_hover_text(include_str!("../assets/Radix-LICENSE.txt"));
+                        .on_hover_text(concat!(
+                            include_str!("../assets/Radix-Themes-LICENSE.txt"),
+                            "\n",
+                            include_str!("../assets/Radix-LICENSE.txt")
+                        ));
                     });
                 });
             });
@@ -548,6 +584,7 @@ fn main() -> eframe::Result {
         Box::new(|cc| {
             let ctx = &cc.egui_ctx;
             ctx.set_visuals(Visuals::light());
+            controls::install(ctx);
             let mut f = FontDefinitions::default();
             if let Ok(data) = std::fs::read(r"C:\Windows\Fonts\YuGothM.ttc") {
                 f.font_data
