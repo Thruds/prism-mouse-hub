@@ -1,3 +1,5 @@
+#[path = "onboard.rs"]
+mod onboard;
 use super::rgb::KEYS;
 use crate::{glass, hint, pill};
 use eframe::egui;
@@ -406,7 +408,7 @@ impl MacroPanel {
             ui.set_width(ui.available_width());
             ui.heading("キーボードマクロ");
             let mut enabled = self.draft.enabled;
-            if ui.checkbox(&mut enabled, "マクロを有効にする").changed() {
+            if ui.checkbox(&mut enabled, "PC側のマクロを有効にする").changed() {
                 let mut p = self.draft.clone();
                 p.enabled = enabled;
                 self.persist(p);
@@ -445,8 +447,17 @@ impl MacroPanel {
                     .hint_text("例：Ctrl+C, 150ms, Ctrl+V"),
             );
             hint(ui,"操作の区切りは半角のカンマ、同時押しは＋（半角）です。150msと書くと次の入力まで0.15秒待ちます。");
+            if ui.add(pill("キーボード本体に保存", true)).clicked() {
+                let result = parse(&self.text).and_then(|actions| onboard::save(self.selected, &actions));
+                self.msg(result.unwrap_or_else(|e| e));
+            }
+            hint(ui,"本体に記録済みの開始キーの操作列を更新します。Prism Hub終了後も使え、開始キー本来の入力は置き換わります。");
+            ui.collapsing("新しい開始キーを本体に登録する", |ui| {
+                ui.label("本体モードで上部の鍵ボタンを2秒長押しし、Mランプが白く点滅したら離します。記録するキーを押して離し、鍵ボタンを短く1回押してから開始キーを押します。");
+                hint(ui,"登録後は上の操作列を編集できます。本体の割り当てを解除するには、同じ手順で何も記録せずに開始キーを指定します。");
+            });
             ui.horizontal_wrapped(|ui| {
-                if ui.add(pill("マクロを保存", true)).clicked() {
+                if ui.add(pill("このPCに保存", false)).clicked() {
                     match parse(&self.text) {
                         Err(e) => self.msg(e),
                         Ok(_) => {

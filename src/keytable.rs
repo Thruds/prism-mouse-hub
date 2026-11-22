@@ -20,7 +20,7 @@ impl Table {
         self.bytes[3..3 + self.bytes[2] as usize * stride].chunks_exact(stride)
     }
 }
-fn packet(d: &HidDevice, op: u8, p: &[u8]) -> Result<Vec<u8>> {
+pub(crate) fn packet(d: &HidDevice, op: u8, p: &[u8]) -> Result<Vec<u8>> {
     let mut out = [0; 129];
     out[1..3].copy_from_slice(&[8, op]);
     out[3..3 + p.len()].copy_from_slice(p);

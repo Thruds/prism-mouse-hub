@@ -1,4 +1,5 @@
 #![cfg_attr(windows, windows_subsystem = "windows")]
+mod tray;
 mod audio;
 mod controls;
 mod device;
@@ -706,6 +707,7 @@ fn main() -> eframe::Result {
             ..Default::default()
         },
         Box::new(|cc| {
+            tray::install(cc);
             let ctx = &cc.egui_ctx;
             ctx.set_visuals(Visuals::light());
             controls::install(ctx);
