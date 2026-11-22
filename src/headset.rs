@@ -47,7 +47,9 @@ fn level(d: &HidDevice, f: Field) -> Result<u8> {
         .filter(|v| *v <= max)
         .ok_or("本体の応答形式を確認できません。".into())
 }
-pub fn access(edit: Option<(Field, u8, u8)>) -> Result<Status> {
+#[path = "eq.rs"]
+pub mod eq;
+fn open() -> Result<HidDevice> {
     let api = HidApi::new().map_err(|e| e.to_string())?;
     let mut candidates = api.device_list().filter(|d| {
         d.vendor_id() == 0x046d
@@ -61,7 +63,10 @@ pub fn access(edit: Option<(Field, u8, u8)>) -> Result<Status> {
     if candidates.next().is_some() {
         return Err("A50 X を1台だけ接続してください。".into());
     }
-    let d = info.open_device(&api).map_err(|e| e.to_string())?;
+    info.open_device(&api).map_err(|e| e.to_string())
+}
+pub fn access(edit: Option<(Field, u8, u8)>) -> Result<Status> {
+    let d = open()?;
     if let Some((f, old, new)) = edit {
         let (cmd, token, _, max) = f.spec();
         if new > max || level(&d, f)? != old {

@@ -1,3 +1,5 @@
+#[path = "mousebind.rs"]
+pub mod bindings;
 use hidapi::{HidApi, HidDevice};
 use std::time::{Duration, Instant};
 
@@ -37,7 +39,13 @@ pub fn presence() -> Result<(bool, bool)> {
     };
     Ok((has(0xc09b), has(0xc54d)))
 }
-struct Link(HidDevice, u8);
+static TRANSPORT: std::sync::Mutex<()> = std::sync::Mutex::new(());
+struct Link(
+    HidDevice,
+    u8,
+    std::cell::Cell<u8>,
+    #[allow(dead_code)] std::sync::MutexGuard<'static, ()>,
+);
 impl Link {
     fn open() -> Result<Self> {
         let api = HidApi::new().map_err(|e| e.to_string())?;
@@ -55,6 +63,9 @@ impl Link {
             if candidates.next().is_some() {
                 return Err("同型のPRO X 2またはレシーバーを1台だけ接続してください。".into());
             }
+            let guard = TRANSPORT
+                .lock()
+                .map_err(|_| "マウスとの通信を再開できません。")?;
             let device = match info.open_device(&api) {
                 Ok(d) => d,
                 Err(e) => {
@@ -62,7 +73,7 @@ impl Link {
                     continue;
                 }
             };
-            let link = Self(device, index);
+            let link = Self(device, index, std::cell::Cell::new(10), guard);
             match link.feature(5) {
                 Ok(_) => return Ok(link),
                 Err(e) => last = e,
@@ -80,10 +91,16 @@ impl Link {
     }
     fn exchange(&self, index: u8, fun: u8, payload: &[u8]) -> Result<[u8; 16]> {
         let mut msg = [0; 20];
-        msg[..4].copy_from_slice(&[17, self.1, index, fun << 4 | 13]);
+        let token = if self.2.get() >= 13 {
+            11
+        } else {
+            self.2.get() + 1
+        };
+        self.2.set(token);
+        msg[..4].copy_from_slice(&[17, self.1, index, fun << 4 | token]);
         msg[4..4 + payload.len()].copy_from_slice(payload);
         self.0.write(&msg).map_err(|e| e.to_string())?;
-        let end = Instant::now() + Duration::from_millis(650);
+        let end = Instant::now() + Duration::from_millis(if self.1 == 0xff { 900 } else { 3000 });
         while Instant::now() < end {
             let mut r = [0; 20];
             let n = self
@@ -221,7 +238,7 @@ pub fn apply(change: Change, wired: bool) -> Result<State> {
             }
             if !link.choices(dpi, 0)?.contains(&new.x)
                 || !link.choices(dpi, 1)?.contains(&new.y)
-                || new.lod > 2
+                || !(1..=3).contains(&new.lod)
             {
                 return Err("対応範囲外です。".into());
             }

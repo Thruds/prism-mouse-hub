@@ -4,6 +4,7 @@ mod controls;
 mod device;
 mod devices;
 mod headset;
+mod k70extras;
 mod keyboard;
 use controls::{Control, Material};
 use device::{Change, Sensor, State};
@@ -247,6 +248,7 @@ fn mouse(p: &Painter, c: Pos2, s: f32) {
     );
 }
 struct App {
+    bindings: device::bindings::Panel,
     presence: Option<(bool, bool)>,
     scan: Option<Receiver<device::Result<(bool, bool)>>>,
     next_scan: std::time::Instant,
@@ -372,16 +374,32 @@ impl App {
         ));
         ui.add_space(20.);
         strip(ui, |ui| {
-            for (i, t) in ["センサー", "レポートレート", "入力テスト", "スイッチ・表面"]
-                .iter()
-                .enumerate()
+            for (i, t) in [
+                "センサー",
+                "レポートレート",
+                "入力テスト",
+                "スイッチ・表面",
+                "ボタン割り当て",
+            ]
+            .iter()
+            .enumerate()
             {
                 if ui.add(pill(t, self.tab == i)).clicked() {
+                    if i == 4 && self.tab != 4 {
+                        self.bindings.reset();
+                    }
+                    if self.tab == 4 && i != 4 && !busy {
+                        self.run(ctx, None);
+                    }
                     self.tab = i;
                 }
             }
         });
         ui.add_space(14.);
+        if self.tab == 4 {
+            ui.add_enabled_ui(!busy, |ui| self.bindings.show(ui));
+            return;
+        }
         if self.tab == 2 {
             glass(ui, |ui| {
                 ui.set_width(ui.available_width());
@@ -499,8 +517,8 @@ impl App {
                         caption(ui, &self.icons[3], "リフトオフディスタンス");
                         strip(ui, |ui| {
                             for (i, label) in ["低", "中", "高"].iter().enumerate() {
-                                if ui.add(pill(label, self.draft.lod == i as u8)).clicked() {
-                                    self.draft.lod = i as u8;
+                                if ui.add(pill(label, self.draft.lod == i as u8 + 1)).clicked() {
+                                    self.draft.lod = i as u8 + 1;
                                 }
                             }
                         });
@@ -721,6 +739,7 @@ fn main() -> eframe::Result {
                 s.visuals.selection.bg_fill = Color32::from_rgb(169, 221, 249);
             });
             let mut app = App {
+                bindings: Default::default(),
                 presence: None,
                 scan: None,
                 next_scan: std::time::Instant::now(),
@@ -751,6 +770,13 @@ fn main() -> eframe::Result {
                 trail: Vec::new(),
             };
             match std::env::args().nth(1).as_deref() {
+                Some("--a50x-eq") => app.devices.open_eq(ctx),
+                Some("--k70max-rgb") => app.devices.open_keyboard_extras(ctx, false),
+                Some("--k70max-macros") => app.devices.open_keyboard_extras(ctx, true),
+                Some("--mouse-buttons") => {
+                    app.tab = 4;
+                    app.run(ctx, None);
+                }
                 Some("--a50x") => app.devices.select(Page::Audio, ctx),
                 Some("--k70max") => app.devices.select(Page::Keyboard, ctx),
                 _ => app.run(ctx, None),

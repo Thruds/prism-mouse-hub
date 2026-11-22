@@ -152,6 +152,55 @@ pub fn key_name(id: u8) -> String {
         42 => "Backspace".into(),
         43 => "Tab".into(),
         44 => "Space".into(),
+        45..=57 => [
+            "−",
+            "^ / =",
+            "@ / [",
+            "[ / ]",
+            "バックスラッシュ",
+            "]",
+            ";",
+            ": / '",
+            "半角／全角",
+            ",",
+            ".",
+            "/",
+            "Caps Lock",
+        ][(id - 45) as usize]
+            .into(),
+        70..=78 => [
+            "Print Screen",
+            "Scroll Lock",
+            "Pause",
+            "Insert",
+            "Home",
+            "Page Up",
+            "Delete",
+            "End",
+            "Page Down",
+        ][(id - 70) as usize]
+            .into(),
+        83..=99 => format!(
+            "テンキー {}",
+            [
+                "Num Lock", "/", "*", "−", "+", "Enter", "1", "2", "3", "4", "5", "6", "7", "8",
+                "9", "0", "."
+            ][(id - 83) as usize]
+        ),
+        101 => "メニュー".into(),
+        105..=112 => [
+            "左Ctrl",
+            "左Shift",
+            "左Alt",
+            "左Windows",
+            "右Ctrl",
+            "右Shift",
+            "右Alt",
+            "右Windows",
+        ][(id - 105) as usize]
+            .into(),
+        115..=119 => ["ろ", "かな", "￥", "変換", "無変換"][(id - 115) as usize].into(),
+        122 => "Fn".into(),
         58..=69 => format!("F{}", id - 57),
         79 => "→".into(),
         80 => "←".into(),

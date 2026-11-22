@@ -16,7 +16,7 @@ pub enum Edit {
     Rate(u16, u16),
     Flag(usize, u16, u16),
 }
-fn request(d: &HidDevice, command: u8, property: u8, value: u16) -> Result<u16> {
+pub(crate) fn request(d: &HidDevice, command: u8, property: u8, value: u16) -> Result<u16> {
     let mut out = [0; 65];
     let [lo, hi] = value.to_le_bytes();
     out[1..7].copy_from_slice(&[8, command, property, 0, lo, hi]);
@@ -38,7 +38,7 @@ fn request(d: &HidDevice, command: u8, property: u8, value: u16) -> Result<u16> 
     }
     Err("K70 MAX が応答しません。USB接続を確認してください。".into())
 }
-fn open() -> Result<HidDevice> {
+pub(crate) fn open() -> Result<HidDevice> {
     let api = HidApi::new().map_err(|e| e.to_string())?;
     let mut matches = api.device_list().filter(|d| {
         d.vendor_id() == 0x1b1c

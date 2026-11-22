@@ -1,5 +1,6 @@
 use super::*;
 use crate::{audio, keyboard};
+use headset::eq::{Equalizer, Target};
 
 #[derive(Clone, Copy, PartialEq, Default)]
 pub enum Page {
@@ -9,12 +10,14 @@ pub enum Page {
     Keyboard,
 }
 enum Data {
+    Eq(Equalizer),
     Keys(keyboard::keys::Table),
     Audio(Vec<audio::Endpoint>, Result<headset::Status, String>),
     Headset(headset::Status),
     Keyboard(keyboard::Settings),
 }
 enum Job {
+    Eq(Target, Option<(Equalizer, Equalizer)>),
     Keys(u8),
     SaveKey(keyboard::keys::Table, usize, Vec<u8>),
     Headset(headset::Field, u8, u8),
@@ -35,11 +38,24 @@ pub struct Devices {
     hardware_levels: [usize; 3],
     headset_error: String,
     audio_tab: usize,
+    keyboard_extras: bool,
+    extras: crate::k70extras::K70Extras,
+    eq: Option<(Equalizer, Equalizer)>,
+    eq_band: usize,
     keys: Option<keyboard::keys::Table>,
     key_index: usize,
     key_draft: Vec<u8>,
 }
 impl Devices {
+    pub fn open_eq(&mut self, ctx: &Context) {
+        self.audio_tab = 2;
+        self.select(Page::Audio, ctx);
+    }
+    pub fn open_keyboard_extras(&mut self, ctx: &Context, macros: bool) {
+        self.keyboard_extras = true;
+        self.extras.select_macros(macros);
+        self.select(Page::Keyboard, ctx);
+    }
     pub fn busy(&self) -> bool {
         self.pending.is_some()
     }
@@ -50,6 +66,7 @@ impl Devices {
         let ctx = ctx.clone();
         std::thread::spawn(move || {
             let result = match job {
+                Job::Eq(t, e) => headset::eq::access(t, e).map(Data::Eq),
                 Job::Keys(file) => keyboard::keys::load(file).map(Data::Keys),
                 Job::SaveKey(table, index, record) => {
                     keyboard::keys::save(table, index, record).map(Data::Keys)
@@ -72,6 +89,10 @@ impl Devices {
         }
         self.page = page;
         match page {
+            Page::Audio if self.audio_tab >= 2 => {
+                self.eq = None;
+                self.start(ctx, Job::Eq(self.eq_target(), None))
+            }
             Page::Audio => self.start(ctx, Job::Audio(None)),
             Page::Keyboard => self.start(ctx, Job::Keyboard(None)),
             Page::Mouse => {}
@@ -84,6 +105,9 @@ impl Devices {
         self.pending = None;
         self.message = "デバイスから読み取り済み".into();
         match res {
+            Ok(Data::Eq(eq)) => {
+                self.eq = Some((eq.clone(), eq));
+            }
             Ok(Data::Headset(s)) => {
                 self.hardware_levels = s.levels.map(usize::from);
                 self.headset = Some(s);
@@ -127,6 +151,110 @@ impl Devices {
             }
         }
     }
+    fn eq_target(&self) -> Target {
+        if self.audio_tab == 2 {
+            Target::Playback
+        } else {
+            Target::Mic
+        }
+    }
+    fn show_eq(&mut self, ui: &mut Ui, icons: &[TextureHandle]) -> Option<Job> {
+        let target = self.eq_target();
+        let (old, draft) = self.eq.as_mut()?;
+        let mut job = None;
+        glass(ui, |ui| {
+            ui.set_width(ui.available_width());
+            caption(
+                ui,
+                &icons[2],
+                if target == Target::Playback {
+                    "ヘッドセットの音質"
+                } else {
+                    "マイクの音質"
+                },
+            );
+            ui.horizontal_wrapped(|ui| {
+                for i in 0..10 {
+                    let (hz, _) = draft.band(i);
+                    if ui
+                        .add(pill(&format!("{hz} Hz"), self.eq_band == i))
+                        .clicked()
+                    {
+                        self.eq_band = i;
+                    }
+                }
+            });
+            hint(
+                ui,
+                "調整する音域を選びます。低い周波数は低音、高い周波数は高音に対応します。",
+            );
+            ui.add_space(8.);
+            let (mut hz, mut db) = draft.band(self.eq_band);
+            ui.label("中心周波数");
+            let freq = ui
+                .add(DragValue::new(&mut hz).range(20..=20000).suffix(" Hz"))
+                .changed();
+            hint(ui, "このバンドで強めたり弱めたりする音の中心を指定します。");
+            ui.add_space(8.);
+            ui.label("帯域幅（Q）");
+            let mut q = draft.bandwidth(self.eq_band);
+            if ui
+                .add(
+                    DragValue::new(&mut q)
+                        .speed(1. / 32.)
+                        .range((1.0 / 32.0)..=(255.0 / 32.0))
+                        .fixed_decimals(3),
+                )
+                .changed()
+            {
+                draft.set_bandwidth(self.eq_band, q);
+            }
+            hint(
+                ui,
+                "Qを上げると中心周波数の近くだけに効き、下げると広い音域に効きます。",
+            );
+            ui.add_space(8.);
+            ui.label("ゲイン");
+            let before = ((db + 6.) * 20.).round() as usize;
+            let mut position = before;
+            ui.label(text(format!("{db:+.2} dB"), 24., INK));
+            controls::slider(ui, &mut position, 240);
+            if position != before || freq {
+                db = position as f32 / 20. - 6.;
+                draft.set_band(self.eq_band, hz, db);
+            }
+            hint(
+                ui,
+                if target == Target::Playback {
+                    "上げるとヘッドセットでその音域が強く聞こえ、下げると控えめになります。"
+                } else {
+                    "上げるとマイクに入る声のうち、その音域が強調されます。"
+                },
+            );
+            ui.add_space(8.);
+            ui.horizontal_wrapped(|ui| {
+                if ui
+                    .add_enabled(draft != old, pill("EQを本体に適用", true))
+                    .clicked()
+                {
+                    job = Some(Job::Eq(target, Some((old.clone(), draft.clone()))));
+                }
+                if ui.add(pill("ゲインをすべて0 dBに", false)).clicked() {
+                    for i in 0..10 {
+                        draft.set_band(i, draft.band(i).0, 0.);
+                    }
+                }
+                if ui
+                    .add_enabled(draft != old, pill("編集を戻す", false))
+                    .clicked()
+                {
+                    *draft = old.clone();
+                }
+            });
+            hint(ui, "0 dBにすると各音域の強調がなくなります。「適用」で本体に保存し、「編集を戻す」で適用前の変更を取り消せます。");
+        });
+        job
+    }
     pub fn show(&mut self, ui: &mut Ui, ctx: &Context, icons: &[TextureHandle]) {
         self.receive();
         let busy = self.busy();
@@ -155,13 +283,19 @@ impl Devices {
         ui.add_enabled_ui(!self.busy(), |ui| {
             if self.page == Page::Audio {
                 strip(ui, |ui| {
-                    for (i, title) in ["本体", "Windows 音量"].iter().enumerate() {
-                        if ui.add(pill(title, self.audio_tab == i)).clicked() {
+                    for (i, title) in ["本体", "Windows 音量", "再生EQ", "マイクEQ"].iter().enumerate() {
+                        if ui.add(pill(title, self.audio_tab == i)).clicked() && self.audio_tab!=i {
                             self.audio_tab = i;
+                            self.eq=None;
+                            job=Some(if i>=2 {Job::Eq(self.eq_target(),None)} else {Job::Audio(None)});
                         }
                     }
                 });
                 ui.add_space(10.);
+                if self.audio_tab >= 2 {
+                    if let Some(change)=self.show_eq(ui, icons){job=Some(change);}
+                    return;
+                }
                 if self.audio_tab == 0 {
                     if let Some(s) = self.headset {
                         ui.label(format!(
@@ -254,6 +388,14 @@ impl Devices {
                     ui.add_space(8.);
                 }
             } else if let Some(k) = self.keyboard {
+                strip(ui,|ui|{
+                    for (extended,title) in [(false,"本体・作動点"),(true,"マクロ・キー別RGB")] {
+                        if ui.add(pill(title,self.keyboard_extras==extended)).clicked(){self.keyboard_extras=extended;}
+                    }
+                });
+                ui.add_space(10.);
+                if self.keyboard_extras {self.extras.show(ui);return;}
+
                 glass(ui, |ui| {
                     ui.set_width(ui.available_width());
                     caption(ui, &icons[0], "バックライト輝度");
