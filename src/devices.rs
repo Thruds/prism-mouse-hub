@@ -9,10 +9,15 @@ pub enum Page {
     Keyboard,
 }
 enum Data {
-    Audio(Vec<audio::Endpoint>),
+    Keys(keyboard::keys::Table),
+    Audio(Vec<audio::Endpoint>, Result<headset::Status, String>),
+    Headset(headset::Status),
     Keyboard(keyboard::Settings),
 }
 enum Job {
+    Keys(u8),
+    SaveKey(keyboard::keys::Table, usize, Vec<u8>),
+    Headset(headset::Field, u8, u8),
     Audio(Option<(String, audio::Edit)>),
     Keyboard(Option<keyboard::Edit>),
 }
@@ -26,6 +31,13 @@ pub struct Devices {
     light: usize,
     rate: u16,
     message: String,
+    headset: Option<headset::Status>,
+    hardware_levels: [usize; 3],
+    headset_error: String,
+    audio_tab: usize,
+    keys: Option<keyboard::keys::Table>,
+    key_index: usize,
+    key_draft: Vec<u8>,
 }
 impl Devices {
     pub fn busy(&self) -> bool {
@@ -38,8 +50,15 @@ impl Devices {
         let ctx = ctx.clone();
         std::thread::spawn(move || {
             let result = match job {
+                Job::Keys(file) => keyboard::keys::load(file).map(Data::Keys),
+                Job::SaveKey(table, index, record) => {
+                    keyboard::keys::save(table, index, record).map(Data::Keys)
+                }
+                Job::Headset(f, old, new) => {
+                    headset::access(Some((f, old, new))).map(Data::Headset)
+                }
                 Job::Audio(edit) => audio::access(edit)
-                    .map(Data::Audio)
+                    .map(|v| Data::Audio(v, headset::access(None)))
                     .map_err(|e| e.to_string()),
                 Job::Keyboard(edit) => keyboard::access(edit).map(Data::Keyboard),
             };
@@ -65,20 +84,44 @@ impl Devices {
         self.pending = None;
         self.message = "デバイスから読み取り済み".into();
         match res {
-            Ok(Data::Audio(es)) => {
+            Ok(Data::Headset(s)) => {
+                self.hardware_levels = s.levels.map(usize::from);
+                self.headset = Some(s);
+                self.headset_error.clear();
+            }
+            Ok(Data::Audio(es, hw)) => {
+                match hw {
+                    Ok(s) => {
+                        self.hardware_levels = s.levels.map(usize::from);
+                        self.headset = Some(s);
+                        self.headset_error.clear();
+                    }
+                    Err(e) => {
+                        self.headset = None;
+                        self.headset_error = e;
+                    }
+                }
+
                 self.levels = es
                     .iter()
                     .map(|e| (e.level * 100.).round() as usize)
                     .collect();
                 self.endpoints = es;
             }
+            Ok(Data::Keys(table)) => {
+                self.key_index = self.key_index.min(table.records().count() - 1);
+                self.key_draft = table.records().nth(self.key_index).unwrap().to_vec();
+                self.keys = Some(table);
+            }
             Ok(Data::Keyboard(k)) => {
+                self.keys = None;
                 self.light = (k.brightness as f32 / 10.).round() as usize;
                 self.rate = k.rate;
                 self.keyboard = Some(k);
             }
             Err(e) => {
                 self.message = e;
+                self.headset = None;
                 self.endpoints.clear();
                 self.keyboard = None;
             }
@@ -111,6 +154,68 @@ impl Devices {
         let mut job = None;
         ui.add_enabled_ui(!self.busy(), |ui| {
             if self.page == Page::Audio {
+                strip(ui, |ui| {
+                    for (i, title) in ["本体", "Windows 音量"].iter().enumerate() {
+                        if ui.add(pill(title, self.audio_tab == i)).clicked() {
+                            self.audio_tab = i;
+                        }
+                    }
+                });
+                ui.add_space(10.);
+                if self.audio_tab == 0 {
+                    if let Some(s) = self.headset {
+                        ui.label(format!(
+                            "バッテリー  {}%　　　Game / Voice バランス  {} / 12",
+                            s.battery, s.mix
+                        ));
+                        hint(ui, "バッテリーは残量、バランスはゲーム音と通話音の配分です。どちらも読み込み時の本体の値です。");
+                        for (i, (f, label, help)) in [
+                            (headset::Field::Volume, "ヘッドセット本体音量", "ヘッドセットで聞こえる音全体の大きさです。値を上げると音が大きくなります。"),
+                            (headset::Field::Sidetone, "サイドトーン", "マイクが拾った自分の声をヘッドセットに返す音量です。0にすると自分の声が返らなくなります。"),
+                            (headset::Field::Brightness, "ベースステーションの明るさ", "ベースステーションの表示ランプの明るさです。値を下げると表示が暗くなります。"),
+                        ]
+                        .into_iter()
+                        .enumerate()
+                        {
+                            ui.push_id(i, |ui| {
+                                glass(ui, |ui| {
+                                    ui.set_width(ui.available_width());
+                                    caption(ui, &icons[0], label);
+                                    ui.horizontal(|ui| {
+                                        ui.label(format!(
+                                            "{} / {}",
+                                            self.hardware_levels[i],
+                                            f.spec().3
+                                        ));
+                                        if ui
+                                            .add_enabled(
+                                                self.hardware_levels[i] != s.levels[i] as usize,
+                                                pill("適用", true),
+                                            )
+                                            .clicked()
+                                        {
+                                            job = Some(Job::Headset(
+                                                f,
+                                                s.levels[i],
+                                                self.hardware_levels[i] as u8,
+                                            ));
+                                        }
+                                    });
+                                    controls::slider(
+                                        ui,
+                                        &mut self.hardware_levels[i],
+                                        f.spec().3 as usize,
+                                    );
+                                    hint(ui, help);
+                                })
+                            });
+                            ui.add_space(5.);
+                        }
+                    } else {
+                        ui.label(&self.headset_error);
+                    }
+                    return;
+                }
                 for (e, level) in self.endpoints.iter().zip(&mut self.levels) {
                     ui.push_id(&e.id, |ui| {
                         glass(ui, |ui| {
@@ -143,6 +248,7 @@ impl Devices {
                                 }
                             });
                             controls::slider(ui, level, 100);
+                            hint(ui, "Windows側でこの端子の音量を調整します。「ミュート」を押すと、この端子の音だけを一時的に止められます。");
                         })
                     });
                     ui.add_space(8.);
@@ -167,6 +273,7 @@ impl Devices {
                         }
                     });
                     controls::slider(ui, &mut self.light, 100);
+                    hint(ui, "キーの照明の明るさです。0%で消灯し、値を上げるほど明るくなります。");
                 });
                 ui.add_space(12.);
                 glass(ui, |ui| {
@@ -192,6 +299,104 @@ impl Devices {
                             }
                         }
                     });
+                    hint(ui, "キー入力をPCに報告する頻度です。高いほど報告間隔が短くなります。適用時にUSBが一度再接続されます。");
+                });
+                ui.add_space(12.);
+                glass(ui, |ui| {
+                    ui.set_width(ui.available_width());
+                    caption(ui, &icons[1], "キー動作");
+                    for (i, label) in ["ラピッドトリガー", "Win Lock"].iter().enumerate() {
+                        if let Some(value @ 0..=1) = k.flags[i] {
+                            ui.horizontal(|ui| {
+                                let mut on = value == 1;
+                                toggle(ui, &mut on);
+                                ui.label(*label);
+                                if on != (value == 1) {
+                                    job = Some(Job::Keyboard(Some(keyboard::Edit::Flag(
+                                        i, value, on as u16,
+                                    ))));
+                                }
+                            });
+                            hint(ui, if i == 0 { "キーを戻す動きで入力を解除し、押し直すと再入力できます。浅い押し戻しで連打したいときに使います。" } else { "選んだキーやショートカットを一時的に無効にして、ゲーム中の誤操作を防ぎます。" });
+                        }
+                    }
+                    if let Some(mask @ 0..=15) = k.flags[2] {
+                        ui.label("Win Lock 中に無効にする操作");
+                        ui.horizontal_wrapped(|ui| {
+                            for (i, name) in
+                                ["Windows キー", "Alt + Tab", "Alt + F4", "Shift + Tab"]
+                                    .iter()
+                                    .enumerate()
+                            {
+                                if ui.add(pill(name, mask & (1 << i) != 0)).clicked() {
+                                    job = Some(Job::Keyboard(Some(keyboard::Edit::Flag(
+                                        2,
+                                        mask,
+                                        mask ^ (1 << i),
+                                    ))));
+                                }
+                            }
+                        });
+                        hint(ui, "選択中の操作は、Win Lockがオンの間だけ無効になります。");
+                    }
+                });
+                ui.add_space(10.);
+                glass(ui, |ui| {
+                    ui.set_width(ui.available_width());
+                    caption(ui, &icons[0], "キー別設定");
+                    strip(ui, |ui| {
+                        for (file, title) in keyboard::keys::TABLES {
+                            if ui
+                                .add(pill(
+                                    title,
+                                    self.keys.as_ref().is_some_and(|t| t.file == file),
+                                ))
+                                .clicked()
+                            {
+                                job = Some(Job::Keys(file));
+                            }
+                        }
+                    });
+                    hint(ui, "作動点は押したと判定する深さ、リセット点は離したと判定する深さです。項目を選ぶと、キーごとの値を読み込みます。");
+                    if let Some(t) = &self.keys {
+                        let prev = self.key_index;
+                        ComboBox::from_id_salt("keyboard-key")
+                            .selected_text(keyboard::keys::key_name(self.key_draft[0]))
+                            .show_ui(ui, |ui| {
+                                for (i, r) in t.records().enumerate() {
+                                    ui.selectable_value(
+                                        &mut self.key_index,
+                                        i,
+                                        keyboard::keys::key_name(r[0]),
+                                    );
+                                }
+                            });
+                        let original = t.records().nth(self.key_index).unwrap();
+                        if prev != self.key_index {
+                            self.key_draft = original.to_vec();
+                        }
+                        let draft = &mut self.key_draft;
+                        let mut enabled = draft[1] & 1 != 0;
+                        if ui.checkbox(&mut enabled, "このキーで有効").changed() {
+                            draft[1] = (draft[1] & !1) | u8::from(enabled);
+                        }
+                        let mut mm = f32::from(draft[2]) / 10.;
+                        if ui.add(DragValue::new(&mut mm).speed(0.1).range(0.1..=4.0).fixed_decimals(1).suffix(" mm")).changed() {
+                            draft[2] = (mm * 10.).round() as u8;
+                        }
+                        hint(ui, match t.file {
+                            50 => "小さい値ほど、キーを浅く押した時点で第1入力が入ります。",
+                            51 => "キーをさらに押し込んだとき、第2入力が入る深さです。",
+                            56 => "押し込んだキーをこの深さまで戻すと、第1入力が解除されます。",
+                            _ => "押し込んだキーをこの深さまで戻すと、第2入力が解除されます。",
+                        });
+                        if ui
+                            .add_enabled(original != draft, pill("このキーに適用", true))
+                            .clicked()
+                        {
+                            job = Some(Job::SaveKey(t.clone(), self.key_index, draft.clone()));
+                        }
+                    }
                 });
             }
         });

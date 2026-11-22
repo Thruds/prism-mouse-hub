@@ -1,3 +1,5 @@
+#[path = "keytable.rs"]
+pub mod keys;
 use hidapi::{HidApi, HidDevice};
 use std::time::{Duration, Instant};
 type Result<T> = std::result::Result<T, String>;
@@ -6,11 +8,13 @@ pub struct Settings {
     pub brightness: u16,
     pub rate: u16,
     pub max_rate: u16,
+    pub flags: [Option<u16>; 3],
 }
 #[derive(Clone, Copy)]
 pub enum Edit {
     Brightness(u16, u16),
     Rate(u16, u16),
+    Flag(usize, u16, u16),
 }
 fn request(d: &HidDevice, command: u8, property: u8, value: u16) -> Result<u16> {
     let mut out = [0; 65];
@@ -65,6 +69,7 @@ fn read(d: &HidDevice) -> Result<Settings> {
         brightness,
         rate,
         max_rate,
+        flags: [get(0xd6).ok(), get(0x45).ok(), get(0x4a).ok()],
     })
 }
 pub fn access(edit: Option<Edit>) -> Result<Settings> {
@@ -74,16 +79,25 @@ pub fn access(edit: Option<Edit>) -> Result<Settings> {
     let (prop, expected, new, actual) = match op {
         Edit::Brightness(old, n) if n <= 1000 => (2, old, n, state.brightness),
         Edit::Rate(old, n) if (1..=state.max_rate).contains(&n) => (1, old, n, state.rate),
+        Edit::Flag(i, old, new) if i < 3 && (if i == 2 { new < 16 } else { new < 2 }) => (
+            [0xd6, 0x45, 0x4a][i],
+            old,
+            new,
+            state.flags[i].ok_or("非対応の設定です。")?,
+        ),
         _ => return Err("対応範囲外です。".into()),
     };
     if actual != expected {
         return Err("キーボードの設定が変わりました。再読み込みしてください。".into());
     }
     let ack = request(&d, 1, prop, new);
-    if prop == 2 {
+    if prop != 1 {
         ack?;
         let result = read(&d)?;
-        if result.brightness == new {
+        if match op {
+            Edit::Flag(i, _, _) => result.flags[i] == Some(new),
+            _ => result.brightness == new,
+        } {
             return Ok(result);
         }
     } else {

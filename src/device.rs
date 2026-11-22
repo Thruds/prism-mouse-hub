@@ -11,6 +11,8 @@ pub struct Sensor {
 #[derive(Debug)]
 pub struct State {
     pub name: String,
+    pub wired: bool,
+    pub mode: Option<u8>,
     pub battery: Option<u8>,
     pub sensor: Sensor,
     pub choices: [Vec<u16>; 2],
@@ -20,25 +22,53 @@ pub struct State {
 pub enum Change {
     Sensor(Sensor, Sensor),
     Rate(u8, u8),
+    Mode(u8, u8, u8),
 }
 
-struct Link(HidDevice);
+pub fn presence() -> Result<(bool, bool)> {
+    let api = HidApi::new().map_err(|e| e.to_string())?;
+    let has = |pid| {
+        api.device_list().any(|d| {
+            d.vendor_id() == 0x046d
+                && d.product_id() == pid
+                && d.usage_page() == 0xff00
+                && d.usage() == 2
+        })
+    };
+    Ok((has(0xc09b), has(0xc54d)))
+}
+struct Link(HidDevice, u8);
 impl Link {
     fn open() -> Result<Self> {
         let api = HidApi::new().map_err(|e| e.to_string())?;
-        let mut matches = api.device_list().filter(|d| {
-            d.vendor_id() == 0x046d
-                && d.product_id() == 0xc54d
-                && d.usage_page() == 0xff00
-                && d.usage() == 2
-        });
-        let info = matches
-            .next()
-            .ok_or("レシーバーを接続して再読み込みしてください。")?;
-        if matches.next().is_some() {
-            return Err("同型レシーバーを1台だけ接続してください。".into());
+        let mut last = "PRO X 2のUSBケーブルまたはレシーバーを接続してください。".to_string();
+        for (pid, index) in [(0xc09b, 0xff), (0xc54d, 1)] {
+            let mut candidates = api.device_list().filter(|d| {
+                d.vendor_id() == 0x046d
+                    && d.product_id() == pid
+                    && d.usage_page() == 0xff00
+                    && d.usage() == 2
+            });
+            let Some(info) = candidates.next() else {
+                continue;
+            };
+            if candidates.next().is_some() {
+                return Err("同型のPRO X 2またはレシーバーを1台だけ接続してください。".into());
+            }
+            let device = match info.open_device(&api) {
+                Ok(d) => d,
+                Err(e) => {
+                    last = e.to_string();
+                    continue;
+                }
+            };
+            let link = Self(device, index);
+            match link.feature(5) {
+                Ok(_) => return Ok(link),
+                Err(e) => last = e,
+            }
         }
-        Ok(Self(info.open_device(&api).map_err(|e| e.to_string())?))
+        Err(last)
     }
     fn request(&self, index: u8, fun: u8, payload: &[u8]) -> Result<[u8; 16]> {
         let result = self.exchange(index, fun, payload);
@@ -50,7 +80,7 @@ impl Link {
     }
     fn exchange(&self, index: u8, fun: u8, payload: &[u8]) -> Result<[u8; 16]> {
         let mut msg = [0; 20];
-        msg[..4].copy_from_slice(&[17, 1, index, fun << 4 | 13]);
+        msg[..4].copy_from_slice(&[17, self.1, index, fun << 4 | 13]);
         msg[4..4 + payload.len()].copy_from_slice(payload);
         self.0.write(&msg).map_err(|e| e.to_string())?;
         let end = Instant::now() + Duration::from_millis(650);
@@ -136,7 +166,9 @@ fn decode(buf: &[u8]) -> Result<Vec<u16>> {
     Ok(result)
 }
 pub fn read() -> Result<State> {
-    let link = Link::open()?;
+    read_link(&Link::open()?)
+}
+fn read_link(link: &Link) -> Result<State> {
     let name_id = link.feature(5).or_else(|_| link.feature(5))?;
     let len = link.request(name_id, 0, &[])?[0] as usize;
     let mut bytes = Vec::new();
@@ -151,7 +183,7 @@ pub fn read() -> Result<State> {
     let rate_id = link.feature(0x8061)?;
     let flags = word(&link.request(rate_id, 1, &[])?, 0);
     let rates = (0..7).filter(|i| flags & (1 << i) != 0).collect::<Vec<_>>();
-    let rate = link.request(rate_id, 2, &[1])?[0];
+    let rate = link.request(rate_id, 2, &[u8::from(link.1 != 0xff)])?[0];
     if !rates.contains(&rate) {
         return Err("レポートレートを確認できませんでした。".into());
     }
@@ -162,6 +194,12 @@ pub fn read() -> Result<State> {
         .map(|r| r[0])
         .filter(|n| *n <= 100);
     Ok(State {
+        wired: link.1 == 0xff,
+        mode: link
+            .feature(0x8090)
+            .and_then(|i| link.request(i, 0, &[]))
+            .ok()
+            .map(|r| r[1]),
         name,
         battery,
         sensor: link.sensor(dpi)?,
@@ -170,8 +208,11 @@ pub fn read() -> Result<State> {
         rates,
     })
 }
-pub fn apply(change: Change) -> Result<State> {
+pub fn apply(change: Change, wired: bool) -> Result<State> {
     let link = Link::open()?;
+    if wired != (link.1 == 0xff) {
+        return Err("接続方式が変わりました。読み直してから適用してください。".into());
+    }
     match change {
         Change::Sensor(old, new) => {
             let dpi = link.feature(0x2202)?;
@@ -187,9 +228,9 @@ pub fn apply(change: Change) -> Result<State> {
             let [xh, xl] = new.x.to_be_bytes();
             let [yh, yl] = new.y.to_be_bytes();
             link.exchange(dpi, 6, &[0, xh, xl, yh, yl, new.lod])?;
-            drop(link);
+
             std::thread::sleep(Duration::from_millis(100));
-            let after = read()?;
+            let after = read_link(&link)?;
             if after.sensor == new {
                 return Ok(after);
             }
@@ -198,24 +239,38 @@ pub fn apply(change: Change) -> Result<State> {
                 after.sensor.x, after.sensor.y, after.sensor.lod
             ));
         }
+        Change::Mode(old, mask, value) => {
+            let i = link.feature(0x8090)?;
+            let current = link.request(i, 0, &[])?[1];
+            if !matches!((mask, value), (1, 0 | 1) | (6, 0 | 2 | 4)) || current & mask != old & mask
+            {
+                return Err("モードを再読み込みしてください。".into());
+            }
+            link.exchange(i, 1, &[0, (current & !mask) | value, 0, mask])?;
+            let after = read_link(&link)?;
+            if after.mode.map(|v| v & mask) != Some(value) {
+                return Err("モードの変更を確認できませんでした。".into());
+            }
+            return Ok(after);
+        }
         Change::Rate(old, new) => {
             let rate = link.feature(0x8061)?;
-            if old != link.request(rate, 2, &[1])?[0]
+            if old != link.request(rate, 2, &[u8::from(link.1 != 0xff)])?[0]
                 || new > 6
                 || link.request(rate, 1, &[])?[1] & (1 << new) == 0
             {
                 return Err("レポートレートを再読み込みしてください。".into());
             }
             link.exchange(rate, 3, &[new])?;
-            drop(link);
+
             std::thread::sleep(Duration::from_millis(100));
-            let after = read()?;
+            let after = read_link(&link)?;
             if after.rate == new {
                 return Ok(after);
             }
         }
     }
-    Err("無線のレポートレートが一致しません。再読み込みしてください。".into())
+    Err("レポートレートが一致しません。再読み込みしてください。".into())
 }
 
 #[cfg(test)]
@@ -248,19 +303,19 @@ mod tests {
             .unwrap();
         next.x = dpi;
         next.y = dpi;
-        let changed = apply(Change::Sensor(s.sensor.clone(), next.clone()));
+        let changed = apply(Change::Sensor(s.sensor.clone(), next.clone()), s.wired);
         let actual = read().unwrap();
         let sensor_ok = actual.sensor == next;
-        apply(Change::Sensor(actual.sensor, s.sensor.clone())).unwrap();
+        apply(Change::Sensor(actual.sensor, s.sensor.clone()), s.wired).unwrap();
         assert!(changed.is_ok() && sensor_ok, "{changed:?}");
         println!("DPI {} -> {} -> {}", s.sensor.x, dpi, s.sensor.x);
         let rate = *s.rates.iter().find(|v| **v != s.rate && **v >= 2).unwrap();
-        let changed = apply(Change::Rate(s.rate, rate));
+        let changed = apply(Change::Rate(s.rate, rate), s.wired);
         let actual = read().unwrap();
-        apply(Change::Rate(actual.rate, s.rate)).unwrap();
+        apply(Change::Rate(actual.rate, s.rate), s.wired).unwrap();
         assert!(changed.is_ok() && actual.rate == rate, "{changed:?}");
         println!(
-            "wireless Hz {} -> {} -> {}",
+            "Hz {} -> {} -> {}",
             125u32 << s.rate,
             125u32 << rate,
             125u32 << s.rate

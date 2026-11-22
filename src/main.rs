@@ -3,6 +3,7 @@ mod audio;
 mod controls;
 mod device;
 mod devices;
+mod headset;
 mod keyboard;
 use controls::{Control, Material};
 use device::{Change, Sensor, State};
@@ -107,6 +108,10 @@ fn caption(ui: &mut Ui, icon: &TextureHandle, title: &str) {
         ui.label(text(title, 15., INK).strong());
     });
 }
+fn hint(ui: &mut Ui, message: &str) {
+    ui.add_space(3.);
+    ui.add(Label::new(text(message, 13., MUTED)).wrap());
+}
 fn axis_card(ui: &mut Ui, title: &str, icon: &TextureHandle, values: &[u16], value: &mut u16) {
     glass(ui, |ui| {
         ui.set_width(ui.available_width());
@@ -176,6 +181,14 @@ fn axis_card(ui: &mut Ui, title: &str, icon: &TextureHandle, values: &[u16], val
             }
         });
         *value = values[idx];
+        hint(
+            ui,
+            if title.starts_with("水平") {
+                "DPIを上げると、同じ距離だけ左右に動かしたときにポインターが大きく移動します。"
+            } else {
+                "DPIを上げると、同じ距離だけ上下に動かしたときにポインターが大きく移動します。"
+            },
+        );
     });
 }
 fn toggle(ui: &mut Ui, on: &mut bool) {
@@ -189,7 +202,6 @@ fn toggle(ui: &mut Ui, on: &mut bool) {
         r,
         Color32::WHITE,
     );
-    res.on_hover_text("水平・垂直のDPIを同時に変更");
 }
 const BACKDROP: [[u8; 3]; 9] = [
     [255, 232, 212],
@@ -235,6 +247,9 @@ fn mouse(p: &Painter, c: Pos2, s: f32) {
     );
 }
 struct App {
+    presence: Option<(bool, bool)>,
+    scan: Option<Receiver<device::Result<(bool, bool)>>>,
+    next_scan: std::time::Instant,
     devices: Devices,
     live: Option<State>,
     draft: Sensor,
@@ -249,17 +264,46 @@ struct App {
 }
 impl App {
     fn run(&mut self, ctx: &Context, action: Option<Change>) {
+        let wired = self.live.as_ref().is_some_and(|s| s.wired);
         let (tx, rx) = mpsc::channel();
         self.pending = Some(rx);
         let ctx = ctx.clone();
         std::thread::spawn(move || {
             let result = match action {
-                Some(c) => device::apply(c),
+                Some(c) => device::apply(c, wired),
                 None => device::read(),
             };
             let _ = tx.send(result);
             ctx.request_repaint();
         });
+    }
+    fn check_connection(&mut self, ctx: &Context) {
+        use std::time::{Duration, Instant};
+        ctx.request_repaint_after(Duration::from_secs(2));
+        if self.pending.is_some() {
+            return;
+        }
+        if let Some(result) = self.scan.as_ref().and_then(|rx| rx.try_recv().ok()) {
+            self.scan = None;
+            if let Ok(now) = result {
+                let changed = self.presence.replace(now).is_some_and(|old| old != now);
+                if changed || (self.live.is_none() && (now.0 || now.1)) {
+                    self.live = None;
+                    self.run(ctx, None);
+                }
+            }
+        }
+        if self.scan.is_none() && self.pending.is_none() && Instant::now() >= self.next_scan {
+            self.next_scan =
+                Instant::now() + Duration::from_secs(if self.live.is_some() { 2 } else { 5 });
+            let (tx, rx) = mpsc::channel();
+            self.scan = Some(rx);
+            let ctx = ctx.clone();
+            std::thread::spawn(move || {
+                let _ = tx.send(device::presence());
+                ctx.request_repaint();
+            });
+        }
     }
     fn show(&mut self, ui: &mut Ui, ctx: &Context) {
         if let Some(rx) = &self.pending {
@@ -283,13 +327,24 @@ impl App {
                 }
             }
         }
+        self.check_connection(ctx);
         let busy = self.pending.is_some();
         ui.horizontal(|ui| {
             ui.vertical(|ui| {
-                ui.label(text("Logicool  /  LIGHTSPEED", 13., MUTED));
+                ui.label(text(
+                    self.live.as_ref().map_or("Logicool", |s| {
+                        if s.wired {
+                            "Logicool  /  USB 有線"
+                        } else {
+                            "Logicool  /  LIGHTSPEED"
+                        }
+                    }),
+                    13.,
+                    MUTED,
+                ));
                 ui.label(
                     text(
-                        self.live.as_ref().map_or("レシーバー", |s| s.name.as_str()),
+                        self.live.as_ref().map_or("PRO X 2", |s| s.name.as_str()),
                         36.,
                         INK,
                     )
@@ -317,7 +372,7 @@ impl App {
         ));
         ui.add_space(20.);
         strip(ui, |ui| {
-            for (i, t) in ["センサー", "レポートレート", "入力テスト"]
+            for (i, t) in ["センサー", "レポートレート", "入力テスト", "スイッチ・表面"]
                 .iter()
                 .enumerate()
             {
@@ -379,6 +434,7 @@ impl App {
                         self.trail.clear();
                     }
                 });
+                hint(ui, "線はポインターの軌跡、数字は枠内でクリックした回数です。「リセット」で両方を消去します。");
             });
             return;
         }
@@ -435,7 +491,7 @@ impl App {
                             }
                             ui.label(text(if self.linked { "オン" } else { "オフ" }, 14., MUTED));
                         });
-                        ui.label(text("水平と垂直の感度を一緒に変更", 13., MUTED));
+                        hint(ui, "オンにすると左右と上下が同じDPIになります。片方を調整すると、もう片方も変わります。");
                     });
                     glass(&mut cols[1], |ui| {
                         ui.set_width(ui.available_width());
@@ -448,12 +504,38 @@ impl App {
                                 }
                             }
                         });
-                        ui.label(text("センサーが反応を止める高さ", 13., MUTED));
+                        hint(ui, "マウスを持ち上げたときに読み取りを止める高さです。「低」では少し浮かせるだけで反応が止まります。");
                     });
                 });
                 if self.draft != s.sensor {
                     action = Some(Change::Sensor(s.sensor.clone(), self.draft.clone()));
                 }
+            } else if self.tab == 3 {
+                glass(ui, |ui| {
+                    ui.set_width(ui.available_width());
+                    caption(ui, &self.icons[0], "スイッチとゲーミングサーフェス");
+                    if let Some(mode) = s.mode {
+                        for (mask, title, names) in [
+                            (1u8, "LIGHTFORCE", &["光学式", "ハイブリッド"][..]),
+                            (6, "ゲーミングサーフェス", &["自動", "オン", "オフ"][..]),
+                        ] {
+                            ui.label(title);
+                            strip(ui, |ui| {
+                                for (i, label) in names.iter().enumerate() {
+                                    let v = (i as u8) << mask.trailing_zeros();
+                                    if ui.add(pill(label, mode & mask == v)).clicked()
+                                        && mode & mask != v
+                                    {
+                                        action = Some(Change::Mode(mode, mask, v));
+                                    }
+                                }
+                            });
+                            hint(ui, if mask == 1 { "クリックの検出方式を切り替えます。光学式は応答速度、ハイブリッドは電池の持ちを重視します。" } else { "マウスパッドに合わせたセンサーの動作を切り替えます。「自動」では本体が判断します。" });
+                        }
+                    } else {
+                        ui.label("この接続では読み取れません。");
+                    }
+                });
             } else {
                 glass(ui, |ui| {
                     ui.set_width(ui.available_width());
@@ -478,12 +560,19 @@ impl App {
                             }
                         }
                     });
+                    hint(ui, "マウスがPCに動きを伝える頻度です。高くすると報告間隔が短くなります。");
                 });
                 if self.rate != s.rate {
                     action = Some(Change::Rate(s.rate, self.rate));
                 }
             }
         });
+        if self.tab == 3 {
+            if action.is_some() {
+                self.run(ctx, action);
+            }
+            return;
+        }
         ui.add_space(14.);
         ui.horizontal(|ui| {
             if ui
@@ -632,6 +721,9 @@ fn main() -> eframe::Result {
                 s.visuals.selection.bg_fill = Color32::from_rgb(169, 221, 249);
             });
             let mut app = App {
+                presence: None,
+                scan: None,
+                next_scan: std::time::Instant::now(),
                 devices: Devices::default(),
                 live: None,
                 draft: Sensor { x: 0, y: 0, lod: 0 },
