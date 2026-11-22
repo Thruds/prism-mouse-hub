@@ -1,6 +1,6 @@
 # Prism Hub
 
-Windows で Logicool PRO X 2 を操作する Rust 製デスクトップアプリ。対応する LIGHTSPEED レシーバー（046D:C54D、ペアリング先 1）を HID++ で読み取ります。
+Windows で Logicool PRO X 2、ASTRO A50 X、CORSAIR K70 MAX を操作する Rust 製デスクトップアプリ。対応する LIGHTSPEED レシーバー（046D:C54D、ペアリング先 1）を HID++ で読み取ります。
 
 ## 使い方
 
@@ -26,3 +26,12 @@ Windows x64、MSVC Build Tools、Rust 1.95。日本語表示には Windows の�
 UI のアイコンは [Radix Icons](https://www.radix-ui.com/icons)（MIT）を使用。ライセンスは assets/Radix-LICENSE.txt に同梱しています。
 
 ボタン、スライダー、スイッチは Radix Themes 3.2.1 の Classic 部品を透過画像として同梱し、Rust 側で操作状態と値に合わせて描画します。実行時のダウンロードは不要です。素材の生成コードは design/render_controls.py、利用条件は assets/Radix-Themes-LICENSE.txt にあります。
+
+
+## A50 X と K70 MAX
+
+左側の機器名から切り替えます。A50 X は Windows で有効な Game、Mic、Stream Out などの端子ごとに音量とミュートを設定できます。これは Windows の端子音量です。K70 MAX は USB 接続でバックライト輝度とポーリングレートを変更できます。レートを適用すると USB が短時間再接続されます。Prism Hub は再接続後に値を照合します。
+
+起動引数 --a50x または --k70max で各画面を直接開けます。設定取得に失敗した場合は、接続を確認して「再読み込み」を押してください。
+
+[Windows Core Audio](https://learn.microsoft.com/windows/win32/coreaudio/endpointvolume-api) ・ [Corsair USB プロパティの参照元](https://github.com/ckb-next/ckb-next/blob/master/src/daemon/bragi_proto.h)

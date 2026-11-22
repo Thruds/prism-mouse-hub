@@ -1,8 +1,12 @@
 #![cfg_attr(windows, windows_subsystem = "windows")]
+mod audio;
 mod controls;
 mod device;
+mod devices;
+mod keyboard;
 use controls::{Control, Material};
 use device::{Change, Sensor, State};
+use devices::{Devices, Page};
 use eframe::egui::*;
 use std::sync::mpsc::{self, Receiver};
 
@@ -231,6 +235,7 @@ fn mouse(p: &Painter, c: Pos2, s: f32) {
     );
 }
 struct App {
+    devices: Devices,
     live: Option<State>,
     draft: Sensor,
     rate: u8,
@@ -520,32 +525,41 @@ impl eframe::App for App {
                     ui.label(text("Prism Hub", 26., INK).strong());
                     ui.label(text("デバイス設定", 13., MUTED));
                     ui.add_space(32.);
-                    ui.label(text("接続デバイス", 13., MUTED));
+                    ui.label(text("デバイス", 13., MUTED));
                     ui.add_space(7.);
-                    Frame::new()
-                        .fill(Color32::from_rgba_unmultiplied(128, 203, 250, 80))
-                        .corner_radius(12)
-                        .inner_margin(10)
-                        .show(ui, |ui| {
-                            ui.set_min_width(130.);
-                            ui.label(
-                                text(self.live.as_ref().map_or("Logicool", |s| &s.name), 19., INK)
-                                    .strong(),
+                    for (page, label) in [
+                        (Page::Mouse, "PRO X 2"),
+                        (Page::Audio, "A50 X"),
+                        (Page::Keyboard, "K70 MAX"),
+                    ] {
+                        if ui
+                            .add_enabled(
+                                !self.devices.busy(),
+                                pill(label, self.devices.page == page).min_size(vec2(150., 42.)),
+                            )
+                            .clicked()
+                            && page != self.devices.page
+                        {
+                            self.devices.select(page, ctx);
+                            if page == Page::Mouse && self.live.is_none() && self.pending.is_none()
+                            {
+                                self.run(ctx, None);
+                            }
+                        }
+                    }
+                    if self.devices.page == Page::Mouse {
+                        ui.add_space(12.);
+                        let (r, _) = ui.allocate_exact_size(vec2(150., 100.), Sense::hover());
+                        mouse(ui.painter(), r.center(), 0.85);
+                        if let Some(b) = self.live.as_ref().and_then(|s| s.battery) {
+                            ui.label(text(format!("バッテリー   {b}%"), 14., INK));
+                            ui.add(
+                                ProgressBar::new(b as f32 / 100.)
+                                    .desired_width(144.)
+                                    .desired_height(5.)
+                                    .fill(BLUE),
                             );
-                            ui.label(text("USB レシーバー", 12., MUTED));
-                        });
-                    ui.add_space(16.);
-                    let (r, _) = ui.allocate_exact_size(vec2(150., 120.), Sense::hover());
-                    mouse(ui.painter(), r.center(), 1.);
-                    if let Some(b) = self.live.as_ref().and_then(|s| s.battery) {
-                        ui.label(text(format!("バッテリー   {b}%"), 14., INK));
-                        ui.add_space(5.);
-                        ui.add(
-                            ProgressBar::new(b as f32 / 100.)
-                                .desired_width(144.)
-                                .desired_height(5.)
-                                .fill(Color32::from_rgb(59, 165, 183)),
-                        );
+                        }
                     }
                     ui.with_layout(Layout::bottom_up(Align::Min), |ui| {
                         ui.hyperlink_to(
@@ -567,7 +581,10 @@ impl eframe::App for App {
             ui.scope_builder(UiBuilder::new().max_rect(main), |ui| {
                 ScrollArea::vertical()
                     .auto_shrink([false, false])
-                    .show(ui, |ui| self.show(ui, ctx));
+                    .show(ui, |ui| match self.devices.page {
+                        Page::Mouse => self.show(ui, ctx),
+                        _ => self.devices.show(ui, ctx, &self.icons),
+                    });
             });
         });
     }
@@ -615,6 +632,7 @@ fn main() -> eframe::Result {
                 s.visuals.selection.bg_fill = Color32::from_rgb(169, 221, 249);
             });
             let mut app = App {
+                devices: Devices::default(),
                 live: None,
                 draft: Sensor { x: 0, y: 0, lod: 0 },
                 rate: 0,
@@ -640,7 +658,11 @@ fn main() -> eframe::Result {
                 clicks: [0; 3],
                 trail: Vec::new(),
             };
-            app.run(ctx, None);
+            match std::env::args().nth(1).as_deref() {
+                Some("--a50x") => app.devices.select(Page::Audio, ctx),
+                Some("--k70max") => app.devices.select(Page::Keyboard, ctx),
+                _ => app.run(ctx, None),
+            }
             Ok(Box::new(app))
         }),
     )
