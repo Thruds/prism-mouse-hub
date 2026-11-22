@@ -15,8 +15,12 @@ Windows x64、MSVC Build Tools、Rust 1.95。日本語表示には Windows の�
     cargo +1.95.0 build --release --locked
     cargo +1.95.0 test --release --locked
 
-生成物は target/release/prism-mouse.exe です。次の実機テストは現在の設定値を書き戻します。
+生成物は target/release/prism-mouse.exe です。次の実機テストはDPI と無線レポートレートを別の対応値に変更し、読み戻してから開始時の値に戻します。
 
     cargo +1.95.0 test --release hardware_roundtrip -- --ignored --nocapture
 
 [参考にした投稿](https://x.com/Y0qZb/status/2122651814881612225) ・ [HID++](https://github.com/Logitech/cpg-docs) ・ [Solaar の拡張 DPI・レポートレート設定](https://github.com/pwr-Solaar/Solaar/blob/master/lib/logitech_receiver/settings_templates.py)
+
+水平・垂直を同時に変える場合は「X・Y を連動」をオンにします。数値をクリックして直接入力することもできます。
+
+UI のアイコンは [Radix Icons](https://www.radix-ui.com/icons)（MIT）を使用。ライセンスは assets/Radix-LICENSE.txt に同梱しています。

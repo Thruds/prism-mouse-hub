@@ -41,6 +41,14 @@ impl Link {
         Ok(Self(info.open_device(&api).map_err(|e| e.to_string())?))
     }
     fn request(&self, index: u8, fun: u8, payload: &[u8]) -> Result<[u8; 16]> {
+        let result = self.exchange(index, fun, payload);
+        // Sleeping receivers occasionally miss the first read. Never repeat a write.
+        if matches!(&result,Err(msg) if msg.starts_with("応答がありません")) {
+            return self.exchange(index, fun, payload);
+        }
+        result
+    }
+    fn exchange(&self, index: u8, fun: u8, payload: &[u8]) -> Result<[u8; 16]> {
         let mut msg = [0; 20];
         msg[..4].copy_from_slice(&[17, 1, index, fun << 4 | 13]);
         msg[4..4 + payload.len()].copy_from_slice(payload);
@@ -143,7 +151,7 @@ pub fn read() -> Result<State> {
     let rate_id = link.feature(0x8061)?;
     let flags = word(&link.request(rate_id, 1, &[])?, 0);
     let rates = (0..7).filter(|i| flags & (1 << i) != 0).collect::<Vec<_>>();
-    let rate = link.request(rate_id, 2, &[])?[0];
+    let rate = link.request(rate_id, 2, &[1])?[0];
     if !rates.contains(&rate) {
         return Err("レポートレートを確認できませんでした。".into());
     }
@@ -163,39 +171,51 @@ pub fn read() -> Result<State> {
     })
 }
 pub fn apply(change: Change) -> Result<State> {
-    let current = read()?;
     let link = Link::open()?;
     match change {
         Change::Sensor(old, new) => {
-            if old != current.sensor {
+            let dpi = link.feature(0x2202)?;
+            if old != link.sensor(dpi)? {
                 return Err("センサー設定が変わりました。再読み込みしてください。".into());
             }
-            if !current.choices[0].contains(&new.x)
-                || !current.choices[1].contains(&new.y)
+            if !link.choices(dpi, 0)?.contains(&new.x)
+                || !link.choices(dpi, 1)?.contains(&new.y)
                 || new.lod > 2
             {
                 return Err("対応範囲外です。".into());
             }
             let [xh, xl] = new.x.to_be_bytes();
             let [yh, yl] = new.y.to_be_bytes();
-            link.request(link.feature(0x2202)?, 6, &[0, xh, xl, yh, yl, new.lod])?;
+            link.exchange(dpi, 6, &[0, xh, xl, yh, yl, new.lod])?;
+            drop(link);
+            std::thread::sleep(Duration::from_millis(100));
             let after = read()?;
             if after.sensor == new {
                 return Ok(after);
             }
+            return Err(format!(
+                "実機の値は X {} / Y {} DPI、LOD {} です。再読み込みして確認してください。",
+                after.sensor.x, after.sensor.y, after.sensor.lod
+            ));
         }
         Change::Rate(old, new) => {
-            if old != current.rate || !current.rates.contains(&new) {
+            let rate = link.feature(0x8061)?;
+            if old != link.request(rate, 2, &[1])?[0]
+                || new > 6
+                || link.request(rate, 1, &[])?[1] & (1 << new) == 0
+            {
                 return Err("レポートレートを再読み込みしてください。".into());
             }
-            link.request(link.feature(0x8061)?, 3, &[new])?;
+            link.exchange(rate, 3, &[new])?;
+            drop(link);
+            std::thread::sleep(Duration::from_millis(100));
             let after = read()?;
             if after.rate == new {
                 return Ok(after);
             }
         }
     }
-    Err("適用後の値が一致しません。G HUBのプロファイルを確認して再読み込みしてください。".into())
+    Err("無線のレポートレートが一致しません。再読み込みしてください。".into())
 }
 
 #[cfg(test)]
@@ -210,7 +230,7 @@ mod tests {
         assert!(decode(&[0, 100, 0xe0, 0, 0, 200]).is_err());
     }
     #[test]
-    #[ignore = "requires a connected PRO X 2; writes back the current values"]
+    #[ignore = "temporarily changes real hardware settings and restores the original values"]
     fn hardware_roundtrip() {
         let s = read().unwrap();
         println!(
@@ -221,7 +241,29 @@ mod tests {
             s.battery,
             s.choices[0].len()
         );
-        apply(Change::Sensor(s.sensor.clone(), s.sensor)).unwrap();
-        apply(Change::Rate(s.rate, s.rate)).unwrap();
+        let mut next = s.sensor.clone();
+        let dpi = [800, 1600, 400]
+            .into_iter()
+            .find(|v| *v != next.x && s.choices.iter().all(|a| a.contains(v)))
+            .unwrap();
+        next.x = dpi;
+        next.y = dpi;
+        let changed = apply(Change::Sensor(s.sensor.clone(), next.clone()));
+        let actual = read().unwrap();
+        let sensor_ok = actual.sensor == next;
+        apply(Change::Sensor(actual.sensor, s.sensor.clone())).unwrap();
+        assert!(changed.is_ok() && sensor_ok, "{changed:?}");
+        println!("DPI {} -> {} -> {}", s.sensor.x, dpi, s.sensor.x);
+        let rate = *s.rates.iter().find(|v| **v != s.rate && **v >= 2).unwrap();
+        let changed = apply(Change::Rate(s.rate, rate));
+        let actual = read().unwrap();
+        apply(Change::Rate(actual.rate, s.rate)).unwrap();
+        assert!(changed.is_ok() && actual.rate == rate, "{changed:?}");
+        println!(
+            "wireless Hz {} -> {} -> {}",
+            125u32 << s.rate,
+            125u32 << rate,
+            125u32 << s.rate
+        );
     }
 }

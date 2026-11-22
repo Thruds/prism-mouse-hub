@@ -12,31 +12,146 @@ fn text(s: impl Into<String>, n: f32, c: Color32) -> RichText {
 }
 fn glass() -> Frame {
     Frame::new()
-        .fill(Color32::from_rgba_unmultiplied(246, 252, 255, 158))
+        .fill(Color32::from_rgb(238, 248, 253))
         .corner_radius(18)
         .stroke(Stroke::new(1., Color32::from_white_alpha(225)))
         .inner_margin(18)
 }
-fn choice(ui: &mut Ui, label: &str, on: bool) -> bool {
-    ui.add(
-        Button::new(text(label, 14., if on { BLUE } else { INK }))
-            .min_size(vec2(52., 32.))
-            .corner_radius(9)
-            .fill(if on {
-                Color32::from_rgb(203, 235, 253)
-            } else {
-                Color32::from_rgba_unmultiplied(237, 246, 251, 150)
-            })
-            .stroke(Stroke::new(
-                1.,
-                if on {
-                    Color32::from_rgb(102, 179, 224)
-                } else {
-                    Color32::from_rgb(207, 222, 230)
-                },
-            )),
-    )
-    .clicked()
+const CYAN: Color32 = Color32::from_rgb(48, 157, 220);
+fn pill(label: &str, on: bool) -> Button<'static> {
+    Button::new(text(label, 14., if on { INK } else { MUTED }))
+        .min_size(vec2(48., 30.))
+        .corner_radius(8)
+        .fill(if on {
+            Color32::WHITE
+        } else {
+            Color32::TRANSPARENT
+        })
+        .stroke(Stroke::NONE)
+}
+fn step_button(label: &str) -> Button<'static> {
+    Button::new(text(label, 18., INK))
+        .min_size(vec2(33., 33.))
+        .corner_radius(9)
+        .fill(Color32::from_rgb(217, 231, 242))
+        .stroke(Stroke::new(1., Color32::from_rgb(195, 216, 231)))
+}
+fn strip(ui: &mut Ui, body: impl FnOnce(&mut Ui)) {
+    Frame::new()
+        .fill(Color32::from_rgb(218, 234, 243))
+        .inner_margin(3)
+        .corner_radius(11)
+        .show(ui, |ui| {
+            ui.horizontal_wrapped(|ui| {
+                ui.spacing_mut().item_spacing.x = 3.;
+                body(ui);
+            });
+        });
+}
+fn caption(ui: &mut Ui, icon: &TextureHandle, title: &str) {
+    ui.horizontal(|ui| {
+        let (r, _) = ui.allocate_exact_size(vec2(27., 27.), Sense::hover());
+        ui.painter()
+            .rect_filled(r, 8., Color32::from_rgb(208, 239, 251));
+        ui.painter().image(
+            icon.id(),
+            r.shrink(5.),
+            Rect::from_min_max(Pos2::ZERO, pos2(1., 1.)),
+            Color32::WHITE,
+        );
+        ui.label(text(title, 15., INK).strong());
+    });
+}
+fn axis_card(ui: &mut Ui, title: &str, icon: &TextureHandle, values: &[u16], value: &mut u16) {
+    glass().show(ui, |ui| {
+        ui.set_width(ui.available_width());
+        caption(ui, icon, title);
+        let mut idx = values.partition_point(|v| v < value).min(values.len() - 1);
+        ui.allocate_ui_with_layout(
+            vec2(ui.available_width(), 48.),
+            Layout::left_to_right(Align::Center),
+            |ui| {
+                if ui.add_enabled(idx > 0, step_button("−")).clicked() {
+                    idx -= 1;
+                }
+                let n = ui
+                    .scope(|ui| {
+                        ui.style_mut().override_font_id = Some(FontId::proportional(28.));
+                        ui.visuals_mut().button_frame = false;
+                        ui.spacing_mut().interact_size.x = 76.;
+                        ui.add(
+                            DragValue::new(value)
+                                .range(values[0]..=values[values.len() - 1])
+                                .speed(1.)
+                                .custom_formatter(|v, _| format!("{v:.0}"))
+                                .min_decimals(0),
+                        )
+                    })
+                    .inner;
+                if n.changed() {
+                    idx = values
+                        .iter()
+                        .enumerate()
+                        .min_by_key(|(_, v)| v.abs_diff(*value))
+                        .unwrap()
+                        .0;
+                }
+                ui.label(text("DPI", 14., MUTED));
+                if ui
+                    .add_enabled(idx + 1 < values.len(), step_button("+"))
+                    .clicked()
+                {
+                    idx += 1;
+                }
+            },
+        );
+        ui.visuals_mut().widgets.inactive.bg_fill = Color32::WHITE;
+        ui.visuals_mut().widgets.inactive.fg_stroke =
+            Stroke::new(1., Color32::from_rgb(182, 212, 227));
+        ui.visuals_mut().widgets.inactive.bg_stroke =
+            Stroke::new(1., Color32::from_rgb(186, 215, 230));
+        ui.visuals_mut().selection.bg_fill = CYAN;
+        ui.spacing_mut().slider_width = ui.available_width() - 4.;
+        ui.add(
+            Slider::new(&mut idx, 0..=values.len() - 1)
+                .show_value(false)
+                .trailing_fill(true),
+        );
+        strip(ui, |ui| {
+            for v in [400, 800, 1600] {
+                if let Ok(i) = values.binary_search(&v) {
+                    if ui.add(pill(&v.to_string(), idx == i)).clicked() {
+                        idx = i;
+                    }
+                }
+            }
+        });
+        *value = values[idx];
+    });
+}
+fn toggle(ui: &mut Ui, on: &mut bool) {
+    let (r, res) = ui.allocate_exact_size(vec2(46., 26.), Sense::click());
+    if res.clicked() {
+        *on = !*on;
+    }
+    ui.painter().rect_filled(
+        r,
+        13.,
+        if *on {
+            CYAN
+        } else {
+            Color32::from_rgb(161, 179, 193)
+        },
+    );
+    ui.painter().circle_filled(
+        pos2(
+            if *on { r.right() - 13. } else { r.left() + 13. },
+            r.center().y,
+        ),
+        10.,
+        Color32::WHITE,
+    );
+    res.on_hover_text("水平・垂直のDPIを同時に変更");
 }
 fn gradient(p: &Painter, r: Rect) {
     let mut m = Mesh::default();
@@ -85,6 +200,8 @@ struct App {
     draft: Sensor,
     rate: u8,
     tab: usize,
+    linked: bool,
+    icons: Vec<TextureHandle>,
     pending: Option<Receiver<device::Result<State>>>,
     msg: String,
     clicks: [u32; 3],
@@ -110,14 +227,18 @@ impl App {
                 self.pending = None;
                 match result {
                     Ok(s) => {
+                        self.linked &= s.sensor.x == s.sensor.y;
                         self.draft = s.sensor.clone();
                         self.rate = s.rate;
                         self.live = Some(s);
                         self.msg = "実機から読み取り済み".into();
                     }
                     Err(e) => {
-                        self.live = None;
-                        self.msg = e;
+                        self.msg = if self.live.is_some() {
+                            format!("{e} （前回の読取値を表示中）")
+                        } else {
+                            e
+                        };
                     }
                 }
             }
@@ -137,7 +258,7 @@ impl App {
             });
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                 if ui
-                    .add_enabled(!busy, Button::new("再読み込み").min_size(vec2(102., 32.)))
+                    .add_enabled(!busy, pill("再読み込み", true).min_size(vec2(102., 32.)))
                     .clicked()
                 {
                     self.run(ctx, None);
@@ -155,12 +276,12 @@ impl App {
             MUTED,
         ));
         ui.add_space(20.);
-        ui.horizontal(|ui| {
+        strip(ui, |ui| {
             for (i, t) in ["センサー", "レポートレート", "入力テスト"]
                 .iter()
                 .enumerate()
             {
-                if choice(ui, t, self.tab == i) {
+                if ui.add(pill(t, self.tab == i)).clicked() {
                     self.tab = i;
                 }
             }
@@ -225,105 +346,70 @@ impl App {
         let mut action = None;
         ui.add_enabled_ui(!busy, |ui| {
             if self.tab == 0 {
+                let old = self.draft.clone();
                 ui.columns(2, |cols| {
-                    for (a, col) in cols.iter_mut().enumerate() {
-                        glass().show(col, |ui| {
-                            ui.set_width(ui.available_width());
-                            ui.label(text(
-                                if a == 0 {
-                                    "水平感度   /   X"
-                                } else {
-                                    "垂直感度   /   Y"
-                                },
-                                15.,
-                                MUTED,
-                            ));
-                            let value = if a == 0 {
-                                &mut self.draft.x
-                            } else {
-                                &mut self.draft.y
-                            };
-                            ui.horizontal(|ui| {
-                                ui.label(text(value.to_string(), 36., INK).strong());
-                                ui.label(text("DPI", 15., MUTED));
-                            });
-                            let vals = &s.choices[a];
-                            ComboBox::from_id_salt(("dpi", a))
-                                .width(ui.available_width() - 10.)
-                                .selected_text(format!("{} DPI", value))
-                                .show_ui(ui, |ui| {
-                                    ui.spacing_mut().interact_size.y = 24.;
-                                    ScrollArea::vertical()
-                                        .id_salt(a)
-                                        .max_height(210.)
-                                        .show_rows(ui, 24., vals.len(), |ui, range| {
-                                            for i in range {
-                                                ui.selectable_value(
-                                                    value,
-                                                    vals[i],
-                                                    vals[i].to_string(),
-                                                );
-                                            }
-                                        });
-                                });
-                            ui.add_space(5.);
-                            ui.horizontal_wrapped(|ui| {
-                                for v in [400, 800, 1600] {
-                                    if vals.contains(&v) && choice(ui, &v.to_string(), *value == v)
-                                    {
-                                        *value = v;
-                                    }
-                                }
-                            });
-                        });
+                    axis_card(
+                        &mut cols[0],
+                        "水平感度   X",
+                        &self.icons[0],
+                        &s.choices[0],
+                        &mut self.draft.x,
+                    );
+                    axis_card(
+                        &mut cols[1],
+                        "垂直感度   Y",
+                        &self.icons[0],
+                        &s.choices[1],
+                        &mut self.draft.y,
+                    );
+                });
+                if self.linked {
+                    let v = if self.draft.x != old.x {
+                        self.draft.x
+                    } else {
+                        self.draft.y
+                    };
+                    if s.choices.iter().all(|axis| axis.contains(&v)) {
+                        self.draft.x = v;
+                        self.draft.y = v;
+                    } else {
+                        self.linked = false;
                     }
-                });
-                ui.add_space(12.);
-                glass().show(ui, |ui| {
-                    ui.set_width(ui.available_width());
-                    ui.heading("リフトオフディスタンス");
-                    ui.label(text(
-                        "マウスを持ち上げたときに、センサーが反応を止める高さ",
-                        14.,
-                        MUTED,
-                    ));
-                    ui.add_space(8.);
-                    ui.horizontal(|ui| {
-                        for (i, label) in ["低", "中", "高"].iter().enumerate() {
-                            if choice(ui, label, self.draft.lod == i as u8) {
-                                self.draft.lod = i as u8;
-                            }
-                        }
-                    });
-                });
-                ui.add_space(12.);
-                glass().show(ui, |ui| {
-                    ui.set_width(ui.available_width());
-                    ui.label(text("移動量のプレビュー", 16., INK).strong());
-                    ui.label(text(
-                        "マウスを 1 cm 動かしたときの理論カウント数",
-                        13.,
-                        MUTED,
-                    ));
-                    let scale = self.draft.x.max(self.draft.y) as f32;
-                    for (axis, v, color) in [
-                        ("X", self.draft.x, BLUE),
-                        ("Y", self.draft.y, Color32::from_rgb(123, 108, 178)),
-                    ] {
+                }
+                ui.add_space(8.);
+                ui.columns(2, |cols| {
+                    glass().show(&mut cols[0], |ui| {
+                        ui.set_width(ui.available_width());
+                        ui.set_min_height(94.);
+                        caption(ui, &self.icons[1], "X・Y を連動");
                         ui.horizontal(|ui| {
-                            ui.label(text(axis, 13., MUTED));
-                            let (r, _) = ui.allocate_exact_size(
-                                vec2((ui.available_width() - 100.).max(20.), 7.),
-                                Sense::hover(),
-                            );
-                            ui.painter()
-                                .rect_filled(r, 4., Color32::from_rgb(215, 231, 238));
-                            let mut bar = r;
-                            bar.set_width(r.width() * v as f32 / scale);
-                            ui.painter().rect_filled(bar, 4., color);
-                            ui.label(text(format!("{:.0} counts", v as f32 / 2.54), 13., INK));
+                            ui.set_min_height(36.);
+                            let before = self.linked;
+                            toggle(ui, &mut self.linked);
+                            if !before && self.linked {
+                                if s.choices[1].contains(&self.draft.x) {
+                                    self.draft.y = self.draft.x;
+                                } else {
+                                    self.linked = false;
+                                }
+                            }
+                            ui.label(text(if self.linked { "オン" } else { "オフ" }, 14., MUTED));
                         });
-                    }
+                        ui.label(text("水平と垂直の感度を一緒に変更", 13., MUTED));
+                    });
+                    glass().show(&mut cols[1], |ui| {
+                        ui.set_width(ui.available_width());
+                        ui.set_min_height(94.);
+                        caption(ui, &self.icons[3], "リフトオフディスタンス");
+                        strip(ui, |ui| {
+                            for (i, label) in ["低", "中", "高"].iter().enumerate() {
+                                if ui.add(pill(label, self.draft.lod == i as u8)).clicked() {
+                                    self.draft.lod = i as u8;
+                                }
+                            }
+                        });
+                        ui.label(text("センサーが反応を止める高さ", 13., MUTED));
+                    });
                 });
                 if self.draft != s.sensor {
                     action = Some(Change::Sensor(s.sensor.clone(), self.draft.clone()));
@@ -331,7 +417,7 @@ impl App {
             } else {
                 glass().show(ui, |ui| {
                     ui.set_width(ui.available_width());
-                    ui.label(text("レポートレート", 16., MUTED));
+                    caption(ui, &self.icons[2], "ポーリングレート");
                     let hz = 125u32 << self.rate;
                     ui.horizontal(|ui| {
                         ui.label(text(hz.to_string(), 45., INK).strong());
@@ -339,9 +425,15 @@ impl App {
                     });
                     ui.label(format!("入力レポートの設定間隔   {} ms", 1000. / hz as f32));
                     ui.add_space(15.);
-                    ui.horizontal_wrapped(|ui| {
+                    strip(ui, |ui| {
                         for &i in &s.rates {
-                            if choice(ui, &(125u32 << i).to_string(), i == self.rate) {
+                            let hz = 125u32 << i;
+                            let label = if hz >= 1000 {
+                                format!("{}K", hz / 1000)
+                            } else {
+                                hz.to_string()
+                            };
+                            if ui.add(pill(&label, i == self.rate)).clicked() {
                                 self.rate = i;
                             }
                         }
@@ -357,7 +449,10 @@ impl App {
             if ui
                 .add_enabled(
                     action.is_some() && !busy,
-                    Button::new("マウスに適用").min_size(vec2(128., 36.)),
+                    Button::new(text("マウスに適用", 15., Color32::WHITE))
+                        .fill(BLUE)
+                        .corner_radius(10)
+                        .min_size(vec2(140., 38.)),
                 )
                 .clicked()
             {
@@ -365,6 +460,17 @@ impl App {
             }
             if action.is_some() {
                 ui.label(text("未適用の変更", 13., BLUE));
+            }
+            if self.tab == 0 {
+                ui.label(text(
+                    format!(
+                        "1 cm の移動量　X {:.0}  /  Y {:.0} counts",
+                        self.draft.x as f32 / 2.54,
+                        self.draft.y as f32 / 2.54
+                    ),
+                    13.,
+                    MUTED,
+                ));
             }
         });
     }
@@ -409,6 +515,13 @@ impl eframe::App for App {
                                 .fill(Color32::from_rgb(59, 165, 183)),
                         );
                     }
+                    ui.with_layout(Layout::bottom_up(Align::Min), |ui| {
+                        ui.hyperlink_to(
+                            text("Radix Icons", 12., MUTED),
+                            "https://www.radix-ui.com/icons",
+                        )
+                        .on_hover_text(include_str!("../assets/Radix-LICENSE.txt"));
+                    });
                 });
             });
             let main = Rect::from_min_max(
@@ -442,10 +555,24 @@ fn main() -> eframe::Result {
                 f.families
                     .get_mut(&FontFamily::Proportional)
                     .unwrap()
-                    .push("jp".into());
+                    .insert(0, "jp".into());
             }
             ctx.set_fonts(f);
             ctx.style_mut(|s| {
+                for (style, size) in [
+                    (TextStyle::Body, 14.),
+                    (TextStyle::Button, 14.),
+                    (TextStyle::Small, 13.),
+                    (TextStyle::Heading, 18.),
+                    (TextStyle::Monospace, 22.),
+                ] {
+                    s.text_styles.insert(style, FontId::proportional(size));
+                }
+                s.spacing.interact_size.y = 29.;
+                s.visuals.widgets.inactive.bg_fill = Color32::from_rgb(221, 237, 247);
+                s.visuals.widgets.inactive.weak_bg_fill = Color32::from_rgb(232, 243, 251);
+                s.visuals.widgets.inactive.fg_stroke.color = INK;
+                s.visuals.widgets.inactive.corner_radius = 8.into();
                 s.spacing.item_spacing = vec2(8., 7.);
                 s.visuals.override_text_color = Some(INK);
                 s.visuals.selection.bg_fill = Color32::from_rgb(169, 221, 249);
@@ -455,6 +582,22 @@ fn main() -> eframe::Result {
                 draft: Sensor { x: 0, y: 0, lod: 0 },
                 rate: 0,
                 tab: 0,
+                linked: true,
+                icons: [
+                    ("slider", include_bytes!("../assets/slider.rgba")),
+                    ("link", include_bytes!("../assets/link-2.rgba")),
+                    ("dashboard", include_bytes!("../assets/dashboard.rgba")),
+                    ("target", include_bytes!("../assets/target.rgba")),
+                ]
+                .into_iter()
+                .map(|(key, bytes)| {
+                    ctx.load_texture(
+                        key,
+                        ColorImage::from_rgba_unmultiplied([32, 32], bytes),
+                        TextureOptions::LINEAR,
+                    )
+                })
+                .collect(),
                 pending: None,
                 msg: String::new(),
                 clicks: [0; 3],
