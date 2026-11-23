@@ -579,7 +579,7 @@ impl App {
                             }
                         }
                     });
-                    hint(ui, "マウスがPCに動きを伝える頻度です。高くすると報告間隔が短くなります。");
+                    hint(ui, "マウスがPCに動きを伝える頻度です。本体モードでは、使用中のプロファイルに現在の接続方式の値を保存します。");
                 });
                 if self.rate != s.rate {
                     action = Some(Change::Rate(s.rate, self.rate));

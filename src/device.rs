@@ -127,6 +127,12 @@ impl Link {
             Ok(i)
         }
     }
+    fn supported_rates(&self, feature: u8) -> Result<u16> {
+        let connection = u8::from(self.1 != 0xff);
+        let supported = word(&self.request(feature, 0, &[connection])?, 0);
+        let available = word(&self.request(feature, 1, &[connection])?, 0);
+        Ok(supported & available)
+    }
     fn sensor(&self, i: u8) -> Result<Sensor> {
         let r = self.request(i, 5, &[0])?;
         let axis = |p| {
@@ -198,7 +204,7 @@ fn read_link(link: &Link) -> Result<State> {
         return Err("このセンサー構成には対応していません。".into());
     }
     let rate_id = link.feature(0x8061)?;
-    let flags = word(&link.request(rate_id, 1, &[])?, 0);
+    let flags = link.supported_rates(rate_id)?;
     let rates = (0..7).filter(|i| flags & (1 << i) != 0).collect::<Vec<_>>();
     let rate = link.request(rate_id, 2, &[u8::from(link.1 != 0xff)])?[0];
     if !rates.contains(&rate) {
@@ -274,11 +280,18 @@ pub fn apply(change: Change, wired: bool) -> Result<State> {
             let rate = link.feature(0x8061)?;
             if old != link.request(rate, 2, &[u8::from(link.1 != 0xff)])?[0]
                 || new > 6
-                || link.request(rate, 1, &[])?[1] & (1 << new) == 0
+                || link.supported_rates(rate)? & (1 << new) == 0
             {
                 return Err("レポートレートを再読み込みしてください。".into());
             }
-            link.exchange(rate, 3, &[new])?;
+            let profiles = link.feature(0x8100)?;
+            match link.request(profiles, 2, &[])?[0] {
+                1 => bindings::set_active_rate(&link, old, new)?,
+                2 => {
+                    link.exchange(rate, 3, &[new])?;
+                }
+                _ => return Err("マウスのプロファイルモードを確認できません。".into()),
+            }
 
             std::thread::sleep(Duration::from_millis(100));
             let after = read_link(&link)?;
@@ -293,6 +306,25 @@ pub fn apply(change: Change, wired: bool) -> Result<State> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    #[ignore = "temporarily changes the active transport rate and restores the initial setting"]
+    fn rate_roundtrip() {
+        let before = read().unwrap();
+        let candidate = *before
+            .rates
+            .iter()
+            .rev()
+            .find(|&&r| r != before.rate && r >= 2)
+            .unwrap();
+        let applied = apply(Change::Rate(before.rate, candidate), before.wired);
+        let actual = read().unwrap();
+        if actual.rate != before.rate {
+            apply(Change::Rate(actual.rate, before.rate), before.wired).unwrap();
+        }
+        assert_eq!(read().unwrap().rate, before.rate);
+        assert_eq!(applied.unwrap().rate, candidate);
+        assert_eq!(actual.rate, candidate);
+    }
     #[test]
     fn range_across_page_boundary() {
         assert_eq!(

@@ -131,6 +131,28 @@ fn write(l: &Link, i: u8, n: u8, b: &[u8; SIZE]) -> Result<()> {
     }
     Ok(())
 }
+pub(super) fn set_active_rate(l: &Link, old: u8, new: u8) -> Result<()> {
+    let (i, p) = load(l, None)?;
+    let offset = usize::from(p.wired);
+    if p.mode != 1 || p.sector != p.active || p.bytes[offset] != old {
+        return Err("使用中の本体プロファイルが変わりました。再読み込みしてください。".into());
+    }
+    if old == new {
+        return Ok(());
+    }
+    let mut bytes = p.bytes;
+    bytes[offset] = new;
+    let checksum = crc(&bytes[..SIZE - 2]).to_be_bytes();
+    bytes[SIZE - 2..].copy_from_slice(&checksum);
+    write(l, i, p.sector, &bytes)?;
+    if l.request(i, 4, &[])?[..2] != [0, p.sector] || l.request(i, 2, &[])?[0] != 1 {
+        return Err(
+            "保存中にプロファイルが切り替わりました。現在の設定を読み直してください。".into(),
+        );
+    }
+    l.exchange(i, 3, &[0, p.sector])?;
+    Ok(())
+}
 enum Job {
     Read(Option<u8>),
     Save(Profile, [[u8; 4]; 5]),
