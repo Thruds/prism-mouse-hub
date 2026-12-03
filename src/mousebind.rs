@@ -209,6 +209,9 @@ pub struct Panel {
     opened: bool,
 }
 impl Panel {
+    pub fn busy(&self) -> bool {
+        self.pending.is_some()
+    }
     fn start(&mut self, ui: &egui::Ui, job: Job) {
         let (tx, rx) = mpsc::channel();
         let ctx = ui.ctx().clone();
@@ -223,7 +226,7 @@ impl Panel {
         self.opened = false;
         self.state = None;
     }
-    pub fn show(&mut self, ui: &mut egui::Ui) {
+    pub fn receive(&mut self) {
         if let Some(result) = self.pending.as_ref().and_then(|r| r.try_recv().ok()) {
             self.pending = None;
             match result {
@@ -238,7 +241,9 @@ impl Panel {
                 }
             }
         }
-        if !self.opened && self.pending.is_none() {
+    }
+    pub fn show(&mut self, ui: &mut egui::Ui) {
+        if ui.is_enabled() && !self.opened && self.pending.is_none() {
             self.opened = true;
             self.start(ui, Job::Read(None));
         }

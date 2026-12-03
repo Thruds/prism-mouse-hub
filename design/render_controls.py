@@ -3,6 +3,7 @@ Requires playwright, Pillow, and the Playwright chromium browser.
 Pass a Chromium executable with CHROME_BIN to use an existing installation.
 """
 import io
+import zlib
 import os
 from pathlib import Path
 from urllib.request import urlopen
@@ -35,5 +36,5 @@ with sync_playwright() as pw:
     page = browser.new_page(viewport={"width":64,"height":64*len(parts)},device_scale_factor=2)
     page.set_content('<style>'+css+custom+'</style><main class="radix-themes light" data-is-root-theme="true" data-accent-color="blue" data-gray-color="slate" data-radius="large" data-scaling="100%">'+''.join('<div class="tile">'+part+'</div>' for part in parts)+'</main>')
     image = Image.open(io.BytesIO(page.screenshot(omit_background=True))).convert("RGBA")
-    (root/"assets/radix-controls.rgba").write_bytes(image.tobytes())
+    (root/"assets/radix-controls.zlib").write_bytes(zlib.compress(image.tobytes(), 9))
     browser.close()

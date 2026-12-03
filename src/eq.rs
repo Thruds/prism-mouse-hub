@@ -31,6 +31,12 @@ impl Equalizer {
         }
         Ok(Self { target, frame })
     }
+    // Display low frequencies first without reordering the device's saved bands.
+    pub fn frequency_order(&self) -> [usize; 10] {
+        let mut order = std::array::from_fn(|i| i);
+        order.sort_by_key(|&i| self.band(i).0);
+        order
+    }
     pub fn band(&self, index: usize) -> (u16, f32) {
         let i = 1 + 5 * index;
         (
@@ -77,6 +83,25 @@ pub fn access(target: Target, edit: Option<(Equalizer, Equalizer)>) -> Result<Eq
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn display_order_tracks_edits_and_keeps_device_indices() {
+        let mut eq = Equalizer {
+            target: Target::Playback,
+            frame: [0; 51],
+        };
+        for (i, f) in [500, 60, 60, 250, 1000, 2000, 4000, 8000, 12000, 16000]
+            .into_iter()
+            .enumerate()
+        {
+            eq.set_band(i, f, 0.);
+        }
+        let order = eq.frequency_order();
+        assert_eq!(order, [1, 2, 3, 0, 4, 5, 6, 7, 8, 9]);
+        eq.set_band(order[0], 3500, 2.5);
+        assert_eq!(eq.frequency_order(), [2, 3, 0, 4, 5, 1, 6, 7, 8, 9]);
+        assert_eq!(eq.band(1), (3500, 2.5));
+        assert_eq!(eq.band(2), (60, 0.));
+    }
     #[test]
     fn editing_one_band_preserves_other_bands_and_preamp() {
         let mut bytes = vec![0xfd];

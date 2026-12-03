@@ -323,6 +323,7 @@ pub struct MacroPanel {
     hwnd: Option<isize>,
     selected: u16,
     text: String,
+    pending: Option<mpsc::Receiver<Result<String>>>,
     message: Arc<Mutex<String>>,
 }
 impl MacroPanel {
@@ -340,6 +341,7 @@ impl MacroPanel {
             hwnd: None,
             selected: 0x58,
             text: String::new(),
+            pending: None,
             message: Arc::new(Mutex::new(msg)),
         };
         panel.select();
@@ -403,17 +405,44 @@ impl MacroPanel {
             Err(e) => self.msg(e),
         }
     }
+    pub fn busy(&self) -> bool {
+        self.pending.is_some()
+    }
+
+    pub fn receive(&mut self) {
+        if let Some(rx) = &self.pending {
+            let message = match rx.try_recv() {
+                Ok(Ok(msg)) | Ok(Err(msg)) => msg,
+                Err(mpsc::TryRecvError::Empty) => return,
+                Err(mpsc::TryRecvError::Disconnected) => "保存結果を確認できませんでした。".into(),
+            };
+            self.pending = None;
+            self.msg(message);
+        }
+    }
+
+    fn save_onboard(&mut self, ctx: egui::Context) {
+        let actions = match parse(&self.text) {
+            Ok(actions) => actions,
+            Err(e) => {
+                self.msg(e);
+                return;
+            }
+        };
+        let scan = self.selected;
+        let (tx, rx) = mpsc::channel();
+        self.pending = Some(rx);
+        self.msg("キーボードに保存中…".into());
+        thread::spawn(move || {
+            let _ = tx.send(onboard::save(scan, &actions));
+            ctx.request_repaint();
+        });
+    }
+
     pub fn show(&mut self, ui: &mut egui::Ui) {
         glass(ui, |ui| {
             ui.set_width(ui.available_width());
-            ui.heading("キーボードマクロ");
-            let mut enabled = self.draft.enabled;
-            if ui.checkbox(&mut enabled, "PC側のマクロを有効にする").changed() {
-                let mut p = self.draft.clone();
-                p.enabled = enabled;
-                self.persist(p);
-            }
-            hint(ui,"Prism Hubを開いたまま別のアプリで開始キーを押すと、登録した操作が1回実行されます。開始キー本来の入力もそのアプリに届きます。");
+            ui.heading("マクロの編集");
             ui.label("開始キー");
             let previous = self.selected;
             egui::ComboBox::from_id_salt("macro-trigger")
@@ -429,7 +458,7 @@ impl MacroPanel {
                             &mut self.selected,
                             key.scan,
                             if used {
-                                format!("{}（登録済み）", key.label)
+                                format!("{}（PCに保存済み）", key.label)
                             } else {
                                 key.label.into()
                             },
@@ -439,25 +468,62 @@ impl MacroPanel {
             if self.selected != previous {
                 self.select();
             }
-            hint(ui,"マクロを始めるキーを選びます。同じキーを選び直すと、保存済みの内容を編集できます。");
+            hint(
+                ui,
+                "選んだキーにPC側の登録がある場合は、その操作を表示します。",
+            );
             ui.label("実行する操作");
             ui.add(
                 egui::TextEdit::singleline(&mut self.text)
+                    .background_color(egui::Color32::from_rgb(229, 240, 253))
+                    .margin(egui::Margin::symmetric(10, 8))
                     .desired_width(ui.available_width())
                     .hint_text("例：Ctrl+C, 150ms, Ctrl+V"),
             );
             hint(ui,"操作の区切りは半角のカンマ、同時押しは＋（半角）です。150msと書くと次の入力まで0.15秒待ちます。");
-            if ui.add(pill("キーボード本体に保存", true)).clicked() {
-                let result = parse(&self.text).and_then(|actions| onboard::save(self.selected, &actions));
-                self.msg(result.unwrap_or_else(|e| e));
+            if ui
+                .add_enabled(
+                    !self.text.trim().is_empty(),
+                    crate::Control::new("キーボード本体に保存", Some(crate::Material::Coral)),
+                )
+                .clicked()
+            {
+                self.save_onboard(ui.ctx().clone());
             }
-            hint(ui,"本体に記録済みの開始キーの操作列を更新します。Prism Hub終了後も使え、開始キー本来の入力は置き換わります。");
+            hint(ui,"記録済みのキーを更新します。元のキー入力がマクロに置き換わり、Prism Hubの終了後も使えます。");
+            if let Ok(msg) = self.message.lock() {
+                if !msg.is_empty() {
+                    ui.label(crate::text(msg.as_str(), 14., crate::BLUE));
+                }
+            }
             ui.collapsing("新しい開始キーを本体に登録する", |ui| {
                 ui.label("本体モードで上部の鍵ボタンを2秒長押しし、Mランプが白く点滅したら離します。記録するキーを押して離し、鍵ボタンを短く1回押してから開始キーを押します。");
                 hint(ui,"登録後は上の操作列を編集できます。本体の割り当てを解除するには、同じ手順で何も記録せずに開始キーを指定します。");
             });
+        });
+        ui.add_space(6.);
+        glass(ui, |ui| {
+            ui.set_width(ui.available_width());
+            let mut enabled = self.draft.enabled;
+            if ui
+                .checkbox(&mut enabled, "PC側のマクロを有効にする")
+                .changed()
+            {
+                let mut p = self.draft.clone();
+                p.enabled = enabled;
+                let text = self.text.clone();
+                self.persist(p);
+                self.text = text;
+            }
+            hint(
+                ui,
+                "Prism Hubの起動中に動きます。PC側のマクロでは元のキー入力も送られます。",
+            );
             ui.horizontal_wrapped(|ui| {
-                if ui.add(pill("このPCに保存", false)).clicked() {
+                if ui
+                    .add_enabled(!self.text.trim().is_empty(), pill("このPCに保存", true))
+                    .clicked()
+                {
                     match parse(&self.text) {
                         Err(e) => self.msg(e),
                         Ok(_) => {
@@ -477,7 +543,7 @@ impl MacroPanel {
                             .bindings
                             .iter()
                             .any(|b| b.trigger == self.selected),
-                        pill("この割り当てを解除", false),
+                        pill("PCの割り当てを解除", false),
                     )
                     .clicked()
                 {
@@ -486,10 +552,10 @@ impl MacroPanel {
                     self.persist(p);
                 }
             });
-            hint(ui,"保存・解除は選択中の開始キーに適用されます。保存したマクロは次回もこのPCで使えます。");
-            if let Ok(msg) = self.message.lock() {
-                ui.label(msg.as_str());
-            }
+            hint(
+                ui,
+                "選択したキーの操作をこのPCに保存、またはPC側の登録を解除します。",
+            );
         });
     }
 }

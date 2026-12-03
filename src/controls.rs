@@ -23,10 +23,12 @@ impl Material {
     }
 }
 pub fn install(ctx: &Context) {
-    let image = ColorImage::from_rgba_unmultiplied(
-        [128, 1024],
-        include_bytes!("../assets/radix-controls.rgba"),
-    );
+    let pixels = miniz_oxide::inflate::decompress_to_vec_zlib_with_limit(
+        include_bytes!("../assets/radix-controls.zlib"),
+        128 * 1024 * 4,
+    )
+    .expect("invalid control atlas");
+    let image = ColorImage::from_rgba_unmultiplied([128, 1024], &pixels);
     let handle = ctx.load_texture("Radix Themes classic", image, TextureOptions::LINEAR);
     ctx.data_mut(|d| d.insert_temp(Id::new("control-atlas"), handle));
 }
@@ -55,6 +57,8 @@ pub fn paint(ui: &Ui, material: Material, rect: Rect, tint: Color32) {
     let (xs, us) = axis(rect.left(), rect.right(), size.x, 0., 64.);
     let (ys, vs) = axis(rect.top(), rect.bottom(), size.y, 64. * row as f32, 512.);
     let mut mesh = Mesh::with_texture(texture.id());
+    mesh.reserve_triangles(18);
+    mesh.reserve_vertices(36);
     for y in 0..3 {
         for x in 0..3 {
             mesh.add_rect_with_uv(
@@ -95,25 +99,29 @@ impl<'a> Control<'a> {
 }
 impl Widget for Control<'_> {
     fn ui(self, ui: &mut Ui) -> Response {
-        let res = ui
-            .scope(|ui| {
-                ui.set_opacity(0.);
-                ui.add(Button::new(RichText::new(self.label).size(14.)).min_size(self.size))
-            })
-            .inner;
-        let r = res.rect;
-        let tint = if !res.enabled() {
-            Color32::from_white_alpha(140)
-        } else if res.is_pointer_button_down_on() {
+        let font = FontId::proportional(14.);
+        let galley = ui
+            .painter()
+            .layout_no_wrap(self.label.to_owned(), font, Color32::PLACEHOLDER);
+        let size = self.size.max(galley.size() + vec2(18., 6.));
+        let (r, res) = ui.allocate_exact_size(size, Sense::click());
+        res.widget_info(|| WidgetInfo::labeled(WidgetType::Button, res.enabled(), self.label));
+        let res = res.on_hover_cursor(CursorIcon::PointingHand);
+        let tint = if res.is_pointer_button_down_on() {
             Color32::from_gray(225)
         } else {
             Color32::WHITE
         };
-        if let Some(mat) = self
-            .material
-            .or_else(|| res.hovered().then_some(Material::Ice))
-        {
-            paint(ui, if res.enabled() { mat } else { Material::Ice }, r, tint);
+        if let Some(mat) = self.material {
+            if res.enabled() {
+                paint(ui, mat, r, tint);
+            } else {
+                ui.painter()
+                    .rect_filled(r, 9., Color32::from_rgb(218, 230, 245));
+            }
+        } else if res.hovered() && res.enabled() {
+            ui.painter()
+                .rect_filled(r, 8., Color32::from_white_alpha(168));
         }
         if res.has_focus() {
             ui.painter().rect_stroke(
@@ -127,6 +135,8 @@ impl Widget for Control<'_> {
             super::MUTED
         } else if matches!(self.material, Some(Material::Coral)) {
             Color32::WHITE
+        } else if matches!(self.material, Some(Material::White)) {
+            super::BLUE
         } else {
             super::INK
         };
@@ -140,7 +150,11 @@ impl Widget for Control<'_> {
                     .line_segment([c - vec2(0., 5.), c + vec2(0., 5.)], stroke);
             }
         } else {
-            centered(ui, r, self.label, 14., color);
+            ui.painter().galley(
+                r.center() - galley.mesh_bounds.center().to_vec2(),
+                galley,
+                color,
+            );
         }
         res
     }

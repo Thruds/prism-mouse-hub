@@ -1,5 +1,41 @@
+use eframe::egui::Context;
 use raw_window_handle::{HasWindowHandle, RawWindowHandle};
-use std::{cell::Cell, mem::size_of};
+use std::{
+    cell::Cell,
+    mem::size_of,
+    sync::atomic::{AtomicBool, Ordering},
+};
+
+static DEVICE_CHANGED: AtomicBool = AtomicBool::new(false);
+static HIDDEN: AtomicBool = AtomicBool::new(false);
+static WATCHING: AtomicBool = AtomicBool::new(false);
+
+pub fn hidden() -> bool {
+    HIDDEN.load(Ordering::Relaxed)
+}
+pub fn watching() -> bool {
+    WATCHING.load(Ordering::Relaxed)
+}
+pub fn changed() -> bool {
+    DEVICE_CHANGED.swap(false, Ordering::Relaxed)
+}
+
+pub fn animation_time() -> f32 {
+    let mut enabled = 0i32;
+    unsafe {
+        let _ = SystemParametersInfoW(
+            SPI_GETCLIENTAREAANIMATION,
+            0,
+            Some(std::ptr::addr_of_mut!(enabled).cast()),
+            Default::default(),
+        );
+    }
+    if enabled != 0 {
+        0.12
+    } else {
+        0.0
+    }
+}
 use windows::{
     core::w,
     Win32::{
@@ -10,6 +46,7 @@ use windows::{
 const CALLBACK: u32 = WM_APP + 0x52;
 const SUBCLASS: usize = 0x5052;
 struct Tray {
+    ctx: Context,
     icon: HICON,
     taskbar: u32,
     available: Cell<bool>,
@@ -64,6 +101,7 @@ pub fn install(cc: &eframe::CreationContext<'_>) {
             return;
         };
         let state = Box::into_raw(Box::new(Tray {
+            ctx: cc.egui_ctx.clone(),
             icon,
             taskbar: RegisterWindowMessageW(w!("TaskbarCreated")),
             available: Cell::new(false),
@@ -74,6 +112,7 @@ pub fn install(cc: &eframe::CreationContext<'_>) {
             let _ = DestroyIcon(icon);
             return;
         }
+        WATCHING.store(true, Ordering::Relaxed);
         (*state).available.set(register(hwnd, icon));
     }
 }
@@ -97,6 +136,18 @@ unsafe extern "system" fn procedure(
     data: usize,
 ) -> LRESULT {
     let tray = &*(data as *const Tray);
+    let restored = msg == WM_SHOWWINDOW && HIDDEN.swap(wp.0 == 0, Ordering::Relaxed) && wp.0 != 0;
+    let resume = msg == WM_POWERBROADCAST
+        && matches!(wp.0 as u32, PBT_APMRESUMEAUTOMATIC | PBT_APMRESUMESUSPEND);
+    if (msg == WM_DEVICECHANGE && wp.0 as u32 == DBT_DEVNODES_CHANGED) || resume || restored {
+        DEVICE_CHANGED.store(true, Ordering::Relaxed);
+        if !hidden() {
+            tray.ctx.request_repaint();
+        }
+    }
+    if msg == WM_SETTINGCHANGE {
+        tray.ctx.style_mut(|s| s.animation_time = animation_time());
+    }
     if msg == tray.taskbar && msg != 0 {
         tray.available.set(register(hwnd, tray.icon));
         if !tray.available.get() {

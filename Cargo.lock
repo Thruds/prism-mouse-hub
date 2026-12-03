@@ -1563,6 +1563,7 @@ version = "0.1.0"
 dependencies = [
  "eframe",
  "hidapi",
+ "miniz_oxide 0.8.9",
  "raw-window-handle",
  "serde",
  "serde_json",

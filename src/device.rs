@@ -27,18 +27,6 @@ pub enum Change {
     Mode(u8, u8, u8),
 }
 
-pub fn presence() -> Result<(bool, bool)> {
-    let api = HidApi::new().map_err(|e| e.to_string())?;
-    let has = |pid| {
-        api.device_list().any(|d| {
-            d.vendor_id() == 0x046d
-                && d.product_id() == pid
-                && d.usage_page() == 0xff00
-                && d.usage() == 2
-        })
-    };
-    Ok((has(0xc09b), has(0xc54d)))
-}
 static TRANSPORT: std::sync::Mutex<()> = std::sync::Mutex::new(());
 struct Link(
     HidDevice,

@@ -1,5 +1,4 @@
 #![cfg_attr(windows, windows_subsystem = "windows")]
-mod tray;
 mod audio;
 mod controls;
 mod device;
@@ -7,86 +6,44 @@ mod devices;
 mod headset;
 mod k70extras;
 mod keyboard;
+mod shell;
+mod tray;
 use controls::{Control, Material};
 use device::{Change, Sensor, State};
 use devices::{Devices, Page};
 use eframe::egui::*;
 use std::sync::mpsc::{self, Receiver};
 
-const INK: Color32 = Color32::from_rgb(31, 49, 69);
-const MUTED: Color32 = Color32::from_rgb(73, 99, 120);
-const BLUE: Color32 = Color32::from_rgb(28, 112, 181);
+const INK: Color32 = Color32::from_rgb(26, 45, 72);
+const MUTED: Color32 = Color32::from_rgb(71, 94, 122);
+const BLUE: Color32 = Color32::from_rgb(20, 94, 190);
 fn text(s: impl Into<String>, n: f32, c: Color32) -> RichText {
     RichText::new(s).size(n).color(c)
 }
 fn glass(ui: &mut Ui, contents: impl FnOnce(&mut Ui)) {
-    let p = ui.painter().clone();
-    let mut background = None;
-    let result = Frame::new()
-        .corner_radius(18)
-        .inner_margin(18)
+    Frame::new()
+        .corner_radius(17)
+        .inner_margin(if ui.ctx().screen_rect().height() < 610. {
+            12
+        } else {
+            16
+        })
+        .fill(Color32::from_rgba_unmultiplied(249, 252, 255, 207))
         .shadow(Shadow {
             offset: [0, 4],
-            blur: 16,
+            blur: 14,
             spread: 0,
-            color: Color32::from_black_alpha(24),
+            color: Color32::from_rgba_unmultiplied(49, 76, 122, 24),
         })
         .stroke(Stroke::new(1., Color32::WHITE))
-        .show(ui, |ui| {
-            background = Some(ui.painter().add(Shape::Noop));
-            contents(ui);
-        });
-    let rect = result.response.rect.shrink(1.);
-    let screen = ui.ctx().screen_rect();
-    // Frost the same backdrop that lies behind each corner of the card.
-    let frost = |pt: Pos2| {
-        let pos = (pt - screen.min) / screen.size() * 2.;
-        let x = pos.x.clamp(0., 1.9999);
-        let y = pos.y.clamp(0., 1.9999);
-        let i = x as usize + 3 * y as usize;
-        let rgb = std::array::from_fn::<_, 3, _>(|ch| {
-            let top = lerp(
-                BACKDROP[i][ch] as f32..=BACKDROP[i + 1][ch] as f32,
-                x.fract(),
-            );
-            let bottom = lerp(
-                BACKDROP[i + 3][ch] as f32..=BACKDROP[i + 4][ch] as f32,
-                x.fract(),
-            );
-            lerp(lerp(top..=bottom, y.fract())..=255., 0.49) as u8
-        });
-        Color32::from_rgba_unmultiplied(rgb[0], rgb[1], rgb[2], 248)
-    };
-    let radius = 17.;
-    let inner = rect.shrink(radius);
-    let mut mesh = Mesh::default();
-    mesh.colored_vertex(rect.center(), frost(rect.center()));
-    for (i, center) in [
-        inner.right_top(),
-        inner.right_bottom(),
-        inner.left_bottom(),
-        inner.left_top(),
-    ]
-    .into_iter()
-    .enumerate()
-    {
-        for j in 0..=8 {
-            let angle = (i as f32 - 1. + j as f32 / 8.) * std::f32::consts::FRAC_PI_2;
-            let pt = center + Vec2::angled(angle) * radius;
-            mesh.colored_vertex(pt, frost(pt));
-        }
-    }
-    for i in 1..=36 {
-        mesh.add_triangle(0, i, i % 36 + 1);
-    }
-    p.set(background.unwrap(), mesh);
+        .show(ui, contents);
 }
 fn pill(label: &str, on: bool) -> Control<'_> {
     Control::new(label, on.then_some(Material::White))
 }
 fn strip(ui: &mut Ui, body: impl FnOnce(&mut Ui)) {
     Frame::new()
-        .fill(Color32::from_rgb(222, 233, 237))
+        .fill(Color32::from_rgb(221, 232, 247))
         .inner_margin(3)
         .corner_radius(11)
         .show(ui, |ui| {
@@ -111,12 +68,12 @@ fn caption(ui: &mut Ui, icon: &TextureHandle, title: &str) {
     });
 }
 fn hint(ui: &mut Ui, message: &str) {
-    ui.add_space(3.);
     ui.add(Label::new(text(message, 13., MUTED)).wrap());
 }
 fn axis_card(ui: &mut Ui, title: &str, icon: &TextureHandle, values: &[u16], value: &mut u16) {
     glass(ui, |ui| {
         ui.set_width(ui.available_width());
+        ui.set_min_height(189.);
         caption(ui, icon, title);
         let mut idx = values.partition_point(|v| v < value).min(values.len() - 1);
         let (row, _) = ui.allocate_exact_size(vec2(ui.available_width(), 42.), Sense::hover());
@@ -174,7 +131,7 @@ fn axis_card(ui: &mut Ui, title: &str, icon: &TextureHandle, values: &[u16], val
         }
         controls::slider(ui, &mut idx, values.len() - 1);
         strip(ui, |ui| {
-            for v in [400, 800, 1600] {
+            for v in [400, 800, 1600, 3200] {
                 if let Ok(i) = values.binary_search(&v) {
                     if ui.add(pill(&v.to_string(), idx == i)).clicked() {
                         idx = i;
@@ -186,9 +143,9 @@ fn axis_card(ui: &mut Ui, title: &str, icon: &TextureHandle, values: &[u16], val
         hint(
             ui,
             if title.starts_with("水平") {
-                "DPIを上げると、同じ距離だけ左右に動かしたときにポインターが大きく移動します。"
+                "左右の感度です。数値をクリックして直接入力できます。"
             } else {
-                "DPIを上げると、同じ距離だけ上下に動かしたときにポインターが大きく移動します。"
+                "上下の感度です。数値を上げると動きが速くなります。"
             },
         );
     });
@@ -198,6 +155,14 @@ fn toggle(ui: &mut Ui, on: &mut bool) {
     if res.clicked() {
         *on = !*on;
     }
+    if res.has_focus() {
+        ui.painter().rect_stroke(
+            r.expand(2.),
+            15.,
+            Stroke::new(1., BLUE),
+            StrokeKind::Outside,
+        );
+    }
     controls::paint(
         ui,
         if *on { Material::On } else { Material::Off },
@@ -206,15 +171,15 @@ fn toggle(ui: &mut Ui, on: &mut bool) {
     );
 }
 const BACKDROP: [[u8; 3]; 9] = [
-    [255, 232, 212],
-    [251, 244, 231],
-    [211, 223, 254],
-    [250, 236, 227],
-    [238, 239, 232],
-    [229, 225, 248],
-    [250, 218, 231],
-    [237, 228, 242],
-    [193, 238, 235],
+    [222, 239, 255],
+    [239, 244, 255],
+    [225, 224, 255],
+    [226, 247, 246],
+    [237, 242, 252],
+    [233, 238, 254],
+    [221, 235, 254],
+    [249, 235, 243],
+    [208, 242, 244],
 ];
 fn gradient(p: &Painter, r: Rect) {
     let mut m = Mesh::default();
@@ -234,25 +199,11 @@ fn gradient(p: &Painter, r: Rect) {
     }
     p.add(m);
 }
-fn mouse(p: &Painter, c: Pos2, s: f32) {
-    let r = Rect::from_center_size(c, vec2(52., 82.) * s);
-    p.rect_filled(r, 24. * s, Color32::from_rgb(229, 245, 255));
-    p.rect_stroke(r, 24. * s, Stroke::new(1.8, BLUE), StrokeKind::Inside);
-    p.line_segment(
-        [pos2(c.x, r.top() + 2.), pos2(c.x, c.y - 4. * s)],
-        Stroke::new(1.4, BLUE),
-    );
-    p.rect_filled(
-        Rect::from_center_size(c - vec2(0., 19. * s), vec2(6., 16.) * s),
-        3.,
-        BLUE,
-    );
-}
 struct App {
     bindings: device::bindings::Panel,
-    presence: Option<(bool, bool)>,
-    scan: Option<Receiver<device::Result<(bool, bool)>>>,
-    next_scan: std::time::Instant,
+    refresh_at: Option<std::time::Instant>,
+    preserve_sensor: bool,
+    preserve_rate: bool,
     devices: Devices,
     live: Option<State>,
     draft: Sensor,
@@ -268,6 +219,11 @@ struct App {
 impl App {
     fn run(&mut self, ctx: &Context, action: Option<Change>) {
         let wired = self.live.as_ref().is_some_and(|s| s.wired);
+        self.preserve_sensor = self.live.as_ref().is_some_and(|s| self.draft != s.sensor)
+            && matches!(action, Some(Change::Rate(..) | Change::Mode(..)));
+        self.preserve_rate = self.live.as_ref().is_some_and(|s| self.rate != s.rate)
+            && matches!(action, Some(Change::Sensor(..) | Change::Mode(..)));
+        self.refresh_at = None;
         let (tx, rx) = mpsc::channel();
         self.pending = Some(rx);
         let ctx = ctx.clone();
@@ -282,45 +238,65 @@ impl App {
     }
     fn check_connection(&mut self, ctx: &Context) {
         use std::time::{Duration, Instant};
-        ctx.request_repaint_after(Duration::from_secs(2));
-        if self.pending.is_some() {
+        if tray::changed() {
+            self.refresh_at = Some(Instant::now() + Duration::from_millis(450));
+        }
+        if self.pending.is_some() || self.bindings.busy() {
             return;
         }
-        if let Some(result) = self.scan.as_ref().and_then(|rx| rx.try_recv().ok()) {
-            self.scan = None;
-            if let Ok(now) = result {
-                let changed = self.presence.replace(now).is_some_and(|old| old != now);
-                if changed || (self.live.is_none() && (now.0 || now.1)) {
-                    self.live = None;
-                    self.run(ctx, None);
+        // A wireless mouse can wake without a USB arrival event. Retry on actual
+        // motion inside the window instead of probing a sleeping receiver in a loop.
+        if self.live.is_none()
+            && self.msg.starts_with("応答がありません")
+            && ctx.input(|i| i.pointer.delta() != Vec2::ZERO)
+            && self
+                .refresh_at
+                .is_none_or(|at| at > Instant::now() + Duration::from_millis(450))
+        {
+            self.refresh_at = Some(Instant::now() + Duration::from_millis(150));
+        }
+        if self.refresh_at.is_none() && !tray::watching() {
+            self.refresh_at = Some(Instant::now() + Duration::from_secs(45));
+        }
+        if let Some(at) = self.refresh_at {
+            let wait = at.saturating_duration_since(Instant::now());
+            if !wait.is_zero() {
+                ctx.request_repaint_after(wait);
+            } else {
+                self.run(ctx, None);
+                if let Some(s) = &self.live {
+                    self.preserve_sensor = s.sensor != self.draft;
+                    self.preserve_rate = s.rate != self.rate;
                 }
             }
         }
-        if self.scan.is_none() && self.pending.is_none() && Instant::now() >= self.next_scan {
-            self.next_scan =
-                Instant::now() + Duration::from_secs(if self.live.is_some() { 2 } else { 5 });
-            let (tx, rx) = mpsc::channel();
-            self.scan = Some(rx);
-            let ctx = ctx.clone();
-            std::thread::spawn(move || {
-                let _ = tx.send(device::presence());
-                ctx.request_repaint();
-            });
-        }
     }
-    fn show(&mut self, ui: &mut Ui, ctx: &Context) {
+    fn receive(&mut self) {
         if let Some(rx) = &self.pending {
             if let Ok(result) = rx.try_recv() {
                 self.pending = None;
                 match result {
                     Ok(s) => {
-                        self.linked &= s.sensor.x == s.sensor.y;
-                        self.draft = s.sensor.clone();
-                        self.rate = s.rate;
+                        let same_link = self.live.as_ref().is_some_and(|old| old.wired == s.wired);
+                        if !same_link || !self.preserve_sensor {
+                            self.linked &= s.sensor.x == s.sensor.y;
+                            self.draft = s.sensor.clone();
+                        }
+                        if !same_link || !self.preserve_rate || !s.rates.contains(&self.rate) {
+                            self.rate = s.rate;
+                        }
+                        if !same_link {
+                            self.bindings.reset();
+                        }
                         self.live = Some(s);
-                        self.msg = "実機から読み取り済み".into();
+                        self.msg.clear();
                     }
                     Err(e) => {
+                        if e.contains("接続してください") || e.starts_with("応答がありません")
+                        {
+                            self.live = None;
+                            self.bindings.reset();
+                        }
                         self.msg = if self.live.is_some() {
                             format!("{e} （前回の読取値を表示中）")
                         } else {
@@ -330,54 +306,34 @@ impl App {
                 }
             }
         }
+    }
+    fn show(&mut self, ui: &mut Ui, ctx: &Context) {
         self.check_connection(ctx);
         let busy = self.pending.is_some();
-        ui.horizontal(|ui| {
-            ui.vertical(|ui| {
-                ui.label(text(
-                    self.live.as_ref().map_or("Logicool", |s| {
-                        if s.wired {
-                            "Logicool  /  USB 有線"
-                        } else {
-                            "Logicool  /  LIGHTSPEED"
-                        }
-                    }),
-                    13.,
-                    MUTED,
-                ));
-                ui.label(
-                    text(
-                        self.live.as_ref().map_or("PRO X 2", |s| s.name.as_str()),
-                        36.,
-                        INK,
-                    )
-                    .strong(),
-                );
-            });
-            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                if ui
-                    .add_enabled(!busy, pill("再読み込み", true).min_size(vec2(102., 32.)))
-                    .clicked()
-                {
-                    self.run(ctx, None);
-                }
-            });
-        });
-        ui.add_space(7.);
-        ui.label(text(
-            if busy {
-                "マウスと通信中…"
+        let title = self.live.as_ref().map_or("PRO X 2", |s| s.name.as_str());
+        let connection = self.live.as_ref().map_or("未接続", |s| {
+            if s.wired {
+                "USB 有線"
             } else {
-                &self.msg
-            },
-            14.,
-            MUTED,
-        ));
-        ui.add_space(20.);
+                "LIGHTSPEED"
+            }
+        });
+        if shell::header(
+            ui,
+            title,
+            connection,
+            busy || self.bindings.busy(),
+            &self.msg,
+        ) {
+            if self.tab == 4 {
+                self.bindings.reset();
+            }
+            self.run(ctx, None);
+        }
         strip(ui, |ui| {
             for (i, t) in [
                 "センサー",
-                "レポートレート",
+                "ポーリングレート",
                 "入力テスト",
                 "スイッチ・表面",
                 "ボタン割り当て",
@@ -385,7 +341,10 @@ impl App {
             .iter()
             .enumerate()
             {
-                if ui.add(pill(t, self.tab == i)).clicked() {
+                if ui
+                    .add_enabled(!self.bindings.busy(), pill(t, self.tab == i))
+                    .clicked()
+                {
                     if i == 4 && self.tab != 4 {
                         self.bindings.reset();
                     }
@@ -396,11 +355,21 @@ impl App {
                 }
             }
         });
-        ui.add_space(14.);
-        if self.tab == 4 {
-            ui.add_enabled_ui(!busy, |ui| self.bindings.show(ui));
-            return;
-        }
+        ui.add_space(6.);
+        ScrollArea::vertical()
+            .id_salt(("mouse", self.tab))
+            .auto_shrink([false, false])
+            .show(ui, |ui| {
+                self.settings(ui, ctx);
+                ui.add_space(if ctx.screen_rect().height() < 610. {
+                    3.
+                } else {
+                    10.
+                });
+            });
+    }
+    fn settings(&mut self, ui: &mut Ui, ctx: &Context) {
+        let busy = self.pending.is_some();
         if self.tab == 2 {
             glass(ui, |ui| {
                 ui.set_width(ui.available_width());
@@ -457,7 +426,25 @@ impl App {
             });
             return;
         }
-        let Some(s) = &self.live else { return };
+        let Some(s) = &self.live else {
+            glass(ui, |ui| {
+                ui.set_width(ui.available_width());
+                ui.heading(if busy {
+                    "マウスの応答を待っています"
+                } else {
+                    "マウスの接続を確認"
+                });
+                hint(ui, "USBケーブルかレシーバーを接続してください。スリープ中なら、この画面の上でマウスを動かすと再接続を試みます。");
+                if !busy && ui.add(pill("もう一度接続", true)).clicked() {
+                    self.run(ctx, None);
+                }
+            });
+            return;
+        };
+        if self.tab == 4 {
+            ui.add_enabled_ui(!busy, |ui| self.bindings.show(ui));
+            return;
+        }
         let mut action = None;
         ui.add_enabled_ui(!busy, |ui| {
             if self.tab == 0 {
@@ -495,7 +482,7 @@ impl App {
                 ui.columns(2, |cols| {
                     glass(&mut cols[0], |ui| {
                         ui.set_width(ui.available_width());
-                        ui.set_min_height(94.);
+                        ui.set_min_height(109.);
                         caption(ui, &self.icons[1], "X・Y を連動");
                         ui.horizontal(|ui| {
                             ui.set_min_height(36.);
@@ -510,11 +497,11 @@ impl App {
                             }
                             ui.label(text(if self.linked { "オン" } else { "オフ" }, 14., MUTED));
                         });
-                        hint(ui, "オンにすると左右と上下が同じDPIになります。片方を調整すると、もう片方も変わります。");
+                        hint(ui, "左右と上下に同じDPIを使います。オンにするとXの値にそろいます。");
                     });
                     glass(&mut cols[1], |ui| {
                         ui.set_width(ui.available_width());
-                        ui.set_min_height(94.);
+                        ui.set_min_height(109.);
                         caption(ui, &self.icons[3], "リフトオフディスタンス");
                         strip(ui, |ui| {
                             for (i, label) in ["低", "中", "高"].iter().enumerate() {
@@ -523,9 +510,12 @@ impl App {
                                 }
                             }
                         });
-                        hint(ui, "マウスを持ち上げたときに読み取りを止める高さです。「低」では少し浮かせるだけで反応が止まります。");
+                        hint(ui, "マウスを持ち上げたときに、センサーが反応しなくなる高さです。");
                     });
                 });
+                if old != self.draft {
+                    ctx.request_repaint();
+                }
                 if self.draft != s.sensor {
                     action = Some(Change::Sensor(s.sensor.clone(), self.draft.clone()));
                 }
@@ -592,21 +582,31 @@ impl App {
             }
             return;
         }
-        ui.add_space(14.);
-        ui.horizontal(|ui| {
-            if ui
+        ui.add_space(if ctx.screen_rect().height() < 610. {
+            2.
+        } else {
+            8.
+        });
+        let dirty = action.is_some();
+        let mut apply = false;
+        ui.horizontal_wrapped(|ui| {
+            apply = ui
                 .add_enabled(
-                    action.is_some() && !busy,
-                    Control::new("マウスに適用", Some(Material::Coral)).min_size(vec2(140., 38.)),
+                    dirty && !busy,
+                    Control::new("マウスに適用", Some(Material::Coral)).min_size(vec2(136., 36.)),
                 )
-                .clicked()
-            {
-                self.run(ctx, action.take());
-            }
-            if action.is_some() {
-                ui.label(text("未適用の変更", 13., BLUE));
-            }
-            if self.tab == 0 {
+                .clicked();
+            if dirty {
+                if ui.add_enabled(!busy, pill("編集を戻す", true)).clicked() {
+                    if self.tab == 0 {
+                        self.draft = s.sensor.clone();
+                        self.linked &= self.draft.x == self.draft.y;
+                    } else {
+                        self.rate = s.rate;
+                    }
+                }
+                ui.label(text("未適用", 13., BLUE));
+            } else if self.tab == 0 {
                 ui.label(text(
                     format!(
                         "1 cm の移動量　X {:.0}  /  Y {:.0} counts",
@@ -618,81 +618,43 @@ impl App {
                 ));
             }
         });
+        if apply {
+            self.run(ctx, action);
+        }
     }
 }
 impl eframe::App for App {
     fn update(&mut self, ctx: &Context, _: &mut eframe::Frame) {
+        if tray::hidden() {
+            return;
+        }
+        self.receive();
+        self.bindings.receive();
+        self.devices.receive(ctx);
         CentralPanel::default().frame(Frame::NONE).show(ctx, |ui| {
             let all = ui.max_rect();
             gradient(ui.painter(), all);
-            let body = all.shrink(16.);
-            let side = Rect::from_min_size(body.min, vec2(192., body.height()));
+            let compact = all.width() < 920.;
+            let body = all.shrink(if compact { 10. } else { 16. });
+            let side = Rect::from_min_size(
+                body.min,
+                vec2(if compact { 165. } else { 204. }, body.height()),
+            );
             ui.scope_builder(UiBuilder::new().max_rect(side), |ui| {
-                glass(ui, |ui| {
-                    ui.set_min_size(side.size() - vec2(38., 38.));
-                    ui.label(text("Prism Hub", 26., INK).strong());
-                    ui.label(text("デバイス設定", 13., MUTED));
-                    ui.add_space(32.);
-                    ui.label(text("デバイス", 13., MUTED));
-                    ui.add_space(7.);
-                    for (page, label) in [
-                        (Page::Mouse, "PRO X 2"),
-                        (Page::Audio, "A50 X"),
-                        (Page::Keyboard, "K70 MAX"),
-                    ] {
-                        if ui
-                            .add_enabled(
-                                !self.devices.busy(),
-                                pill(label, self.devices.page == page).min_size(vec2(150., 42.)),
-                            )
-                            .clicked()
-                            && page != self.devices.page
-                        {
-                            self.devices.select(page, ctx);
-                            if page == Page::Mouse && self.live.is_none() && self.pending.is_none()
-                            {
-                                self.run(ctx, None);
-                            }
-                        }
-                    }
-                    if self.devices.page == Page::Mouse {
-                        ui.add_space(12.);
-                        let (r, _) = ui.allocate_exact_size(vec2(150., 100.), Sense::hover());
-                        mouse(ui.painter(), r.center(), 0.85);
-                        if let Some(b) = self.live.as_ref().and_then(|s| s.battery) {
-                            ui.label(text(format!("バッテリー   {b}%"), 14., INK));
-                            ui.add(
-                                ProgressBar::new(b as f32 / 100.)
-                                    .desired_width(144.)
-                                    .desired_height(5.)
-                                    .fill(BLUE),
-                            );
-                        }
-                    }
-                    ui.with_layout(Layout::bottom_up(Align::Min), |ui| {
-                        ui.hyperlink_to(
-                            text("Radix UI", 12., MUTED),
-                            "https://www.radix-ui.com/themes",
-                        )
-                        .on_hover_text(concat!(
-                            include_str!("../assets/Radix-Themes-LICENSE.txt"),
-                            "\n",
-                            include_str!("../assets/Radix-LICENSE.txt")
-                        ));
-                    });
-                });
+                self.sidebar(ui, ctx, side)
             });
             let main = Rect::from_min_max(
-                pos2(side.right() + 20., body.top() + 6.),
-                body.max - vec2(5., 0.),
+                pos2(
+                    side.right() + if compact { 14. } else { 22. },
+                    body.top() + 3.,
+                ),
+                body.max - vec2(4., 0.),
             );
             ui.scope_builder(UiBuilder::new().max_rect(main), |ui| {
-                ScrollArea::vertical()
-                    .auto_shrink([false, false])
-                    .show(ui, |ui| match self.devices.page {
-                        Page::Mouse => self.show(ui, ctx),
-                        _ => self.devices.show(ui, ctx, &self.icons),
-                    });
+                match self.devices.page {
+                    Page::Mouse => self.show(ui, ctx),
+                    _ => self.devices.show(ui, ctx, &self.icons),
+                }
             });
         });
     }
@@ -709,42 +671,58 @@ fn main() -> eframe::Result {
         Box::new(|cc| {
             tray::install(cc);
             let ctx = &cc.egui_ctx;
+            ctx.set_theme(Theme::Light);
             ctx.set_visuals(Visuals::light());
             controls::install(ctx);
             let mut f = FontDefinitions::default();
-            if let Ok(data) = std::fs::read(r"C:\Windows\Fonts\YuGothM.ttc") {
+            let fonts = std::path::PathBuf::from(
+                std::env::var_os("WINDIR").unwrap_or_else(|| "C:/Windows".into()),
+            )
+            .join("Fonts");
+            if let Some(data) = [
+                "BIZ-UDGothicR.ttc",
+                "YuGothM.ttc",
+                "meiryo.ttc",
+                "msgothic.ttc",
+            ]
+            .iter()
+            .find_map(|file| std::fs::read(fonts.join(file)).ok())
+            {
                 f.font_data
                     .insert("jp".into(), FontData::from_owned(data).into());
                 f.families
                     .get_mut(&FontFamily::Proportional)
                     .unwrap()
-                    .insert(0, "jp".into());
+                    .insert(1, "jp".into());
             }
             ctx.set_fonts(f);
-            ctx.style_mut(|s| {
+            ctx.style_mut_of(Theme::Light, |s| {
                 for (style, size) in [
                     (TextStyle::Body, 14.),
                     (TextStyle::Button, 14.),
                     (TextStyle::Small, 13.),
                     (TextStyle::Heading, 18.),
-                    (TextStyle::Monospace, 22.),
+                    (TextStyle::Monospace, 16.),
                 ] {
                     s.text_styles.insert(style, FontId::proportional(size));
                 }
+                s.animation_time = tray::animation_time();
                 s.spacing.interact_size.y = 29.;
                 s.visuals.widgets.inactive.bg_fill = Color32::from_rgb(221, 237, 247);
                 s.visuals.widgets.inactive.weak_bg_fill = Color32::from_rgb(232, 243, 251);
                 s.visuals.widgets.inactive.fg_stroke.color = INK;
                 s.visuals.widgets.inactive.corner_radius = 8.into();
-                s.spacing.item_spacing = vec2(8., 7.);
+                s.spacing.item_spacing = vec2(10., 6.);
+                s.spacing.button_padding = vec2(8., 5.);
+                s.spacing.combo_width = 150.;
                 s.visuals.override_text_color = Some(INK);
                 s.visuals.selection.bg_fill = Color32::from_rgb(169, 221, 249);
             });
             let mut app = App {
                 bindings: Default::default(),
-                presence: None,
-                scan: None,
-                next_scan: std::time::Instant::now(),
+                refresh_at: None,
+                preserve_sensor: false,
+                preserve_rate: false,
                 devices: Devices::default(),
                 live: None,
                 draft: Sensor { x: 0, y: 0, lod: 0 },

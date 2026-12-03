@@ -248,76 +248,122 @@ fn apply(colors: &Palette) -> Result<()> {
 }
 pub struct RgbPanel {
     colors: Palette,
+    saved: Palette,
+    copied: Option<[u8; 3]>,
     selected: usize,
     pending: Option<Receiver<Result<()>>>,
     message: String,
 }
 impl RgbPanel {
     pub fn new() -> Self {
+        let colors = load();
         Self {
-            colors: load(),
+            colors,
+            saved: colors,
+            copied: None,
             selected: KEYS.iter().position(|k| k.led == 4).unwrap(),
             pending: None,
             message: String::new(),
         }
     }
-    pub fn show(&mut self, ui: &mut egui::Ui) {
+    pub fn busy(&self) -> bool {
+        self.pending.is_some()
+    }
+    pub fn receive(&mut self) {
         if let Some(result) = self.pending.as_ref().and_then(|r| r.try_recv().ok()) {
             self.pending = None;
+            if result.is_ok() {
+                self.saved = load();
+            }
             self.message = result.map_or_else(|e| e, |()| "キーボードに反映しました。".into());
         }
+    }
+    pub fn show(&mut self, ui: &mut egui::Ui) {
         glass(ui, |ui| {
             ui.set_width(ui.available_width());
             ui.heading("キー別RGB");
             hint(
                 ui,
-                "日本語配列のキーを選び、そのキーの色を編集します。色見本は編集中の配色です。",
+                "色を変えるキーを選びます。右端のキーが見えないときは横にスクロールしてください。",
             );
-            for row in 0..7 {
-                ui.horizontal_wrapped(|ui| {
-                    ui.spacing_mut().item_spacing = egui::vec2(2., 2.);
-                    for (index, k) in KEYS.iter().enumerate().filter(|(_, k)| k.row == row) {
-                        let [r, g, b] = self.colors[usize::from(k.led)];
-                        let dark =
-                            u32::from(r) * 299 + u32::from(g) * 587 + u32::from(b) * 114 < 130000;
-                        let mut key =
-                            egui::Button::new(RichText::new(k.label).size(12.).color(if dark {
-                                Color32::WHITE
-                            } else {
-                                Color32::BLACK
-                            }))
-                            .fill(Color32::from_rgb(r, g, b))
-                            .corner_radius(5.);
-                        if self.selected == index {
-                            key = key.stroke(egui::Stroke::new(2., crate::BLUE));
-                        }
-                        if ui.add(key).clicked() {
-                            self.selected = index;
-                        }
+            ui.spacing_mut().scroll.floating = false;
+            egui::ScrollArea::horizontal()
+                .id_salt("rgb-keyboard")
+                .show(ui, |ui| {
+                    for row in 0..7 {
+                        ui.horizontal(|ui| {
+                            ui.spacing_mut().item_spacing = egui::vec2(3., 3.);
+                            ui.spacing_mut().button_padding = egui::vec2(4., 3.);
+                            for (index, k) in KEYS.iter().enumerate().filter(|(_, k)| k.row == row)
+                            {
+                                let [r, g, b] = self.colors[usize::from(k.led)];
+                                let dark =
+                                    u32::from(r) * 299 + u32::from(g) * 587 + u32::from(b) * 114
+                                        < 130000;
+                                let mut key = egui::Button::new(
+                                    RichText::new(k.label).size(12.).color(if dark {
+                                        Color32::WHITE
+                                    } else {
+                                        Color32::BLACK
+                                    }),
+                                )
+                                .fill(Color32::from_rgb(r, g, b))
+                                .min_size(egui::vec2(26., 27.))
+                                .corner_radius(6.);
+                                if self.selected == index {
+                                    key = key.stroke(egui::Stroke::new(2., crate::BLUE));
+                                }
+                                if ui.add(key).clicked() {
+                                    self.selected = index;
+                                }
+                            }
+                        });
                     }
                 });
-            }
             let k = &KEYS[self.selected];
             let color = &mut self.colors[usize::from(k.led)];
-            ui.horizontal(|ui| {
+            ui.horizontal_wrapped(|ui| {
                 ui.label(format!("{} の色", k.label));
                 ui.color_edit_button_srgb(color);
                 ui.monospace(format!("#{:02X}{:02X}{:02X}", color[0], color[1], color[2]));
+                if ui.add(pill("色をコピー", true)).clicked() {
+                    self.copied = Some(*color);
+                }
+                if ui
+                    .add_enabled(self.copied.is_some(), pill("色を貼り付け", true))
+                    .clicked()
+                {
+                    if let Some(c) = self.copied {
+                        *color = c;
+                    }
+                }
             });
             hint(
                 ui,
-                "色見本を押して色を選びます。黒を選ぶとそのキーが消灯します。",
+                "色見本から選ぶか、別のキーからコピーした色を貼り付けます。黒で消灯します。",
             );
-            if ui.add(pill("全キーを選択中の色に", false)).clicked() {
-                self.colors = [*color; 142];
-            }
-            hint(
-                ui,
-                "全体の基本色をそろえたあと、目印にしたいキーだけ別の色にできます。",
-            );
+            let selected_color = *color;
+            ui.horizontal_wrapped(|ui| {
+                if ui.add(pill("全キーを選択中の色に", false)).clicked() {
+                    self.colors = [selected_color; 142];
+                }
+                if ui
+                    .add_enabled(self.colors != self.saved, pill("編集を戻す", false))
+                    .clicked()
+                {
+                    self.colors = self.saved;
+                }
+            });
+            hint(ui, "「編集を戻す」で、最後にPCへ保存した配色に戻せます。");
             ui.add_enabled_ui(self.pending.is_none(), |ui| {
                 ui.horizontal_wrapped(|ui| {
-                    if ui.add(pill("キーボードに適用", true)).clicked() {
+                    if ui
+                        .add(crate::Control::new(
+                            "キーボードに適用",
+                            Some(crate::Material::Coral),
+                        ))
+                        .clicked()
+                    {
                         let (tx, rx) = mpsc::channel();
                         self.pending = Some(rx);
                         let ctx = ui.ctx().clone();
