@@ -1,45 +1,55 @@
 # Prism Hub
 
-WindowsでPRO X SUPERLIGHT 2、ASTRO A50 X、CORSAIR K70 MAXを設定するデスクトップアプリです。G HUBとiCUEの起動は不要です。
+[日本語の使い方](README.ja.md) · [Contributing](CONTRIBUTING.md) · [Report a device issue](https://github.com/Thruds/prism-mouse-hub/issues/new/choose)
 
-## 使い方
+Prism Hub is a Windows desktop app for setting up a Logitech mouse, an ASTRO headset and a CORSAIR keyboard in one place. It talks to the devices over USB and to Windows audio endpoints. G HUB and iCUE can stay closed. The interface is in Japanese.
 
-左の機器名か `Ctrl+1`（マウス）、`Ctrl+2`（A50 X）、`Ctrl+3`（K70 MAX）で機器を切り替えます。左の「読み取り値」には最後に確認した値を表示します。編集中の値とは異なる場合があります。上部の「再読み込み」または `F5` は現在の設定を読み直す操作です。未適用の変更があるときは先に適用してください。
+![K70 MAX RGB](docs/k70-rgb.png)
 
-マウスのUSB接続変更とスリープからの復帰はWindowsの通知で検出します。通常の待機中はUSBを繰り返し検索しません。無線マウスがスリープしている場合はマウス画面の上でポインターを動かすと再接続を試みます。通知領域に格納中は画面の更新と接続確認を休止します。有効にしたPC側のマクロは引き続き使えます。
+K70 MAX per-key lighting editor running under Wine with no keyboard connected.
 
-## 接続と設定
+## Check your hardware
 
-- **PRO X SUPERLIGHT 2** はUSB有線（046D:C09B）とLIGHTSPEEDレシーバー（046D:C54D、ペアリング先1）に対応します。DPIは数値の直接入力、±ボタン、スライダー、プリセットから選べます。「編集を戻す」で未適用の変更を取り消せます。水平・垂直DPI、感度の連動、リフトオフディスタンス、ポーリングレート、LIGHTFORCE、ゲーミングサーフェスを設定できます。入力テストでは枠内の軌跡とクリック回数を確認できます。
-- **ASTRO A50 X** はUSB接続のベースステーションと通信します。本体音量、サイドトーン、ベースの表示輝度を設定し、電池残量とGame / Voiceバランスを確認できます。「再生EQ」と「マイクEQ」では、各10バンドの中心周波数、帯域幅（Q）、ゲインを個別に調整できます。グラフには低音から順に表示します。つまみを上下に動かし、「EQを本体に適用」で編集した値を書き戻します。「Windows 音量」では有効なA50 X端子ごとに音量とミュートを変更できます。
-- **K70 MAX** はUSB接続でバックライト輝度、ポーリングレート、ラピッドトリガーのオン・オフ、Win Lockと対象ショートカットを設定できます。「作動点」ではキーごとに第1・第2作動点と各リセット点をスライダーか数値で指定できます。レート変更時にはキーボードが短時間再接続されます。
+| Device | USB VID:PID | What you can change |
+| --- | --- | --- |
+| PRO X SUPERLIGHT 2 | `046D:C09B` wired or `046D:C54D` LIGHTSPEED receiver, slot 1 | Horizontal and vertical DPI, lift-off distance, polling rate and five button assignments |
+| ASTRO A50 X | `046D:0B0B` USB base station | Playback and microphone EQ (10 bands each), sidetone, base brightness and Windows endpoint volume |
+| CORSAIR K70 MAX | `1B1C:1BC0` USB | Per-key actuation and reset points, rapid trigger, lighting and macros. The key map uses the Japanese (JIS) layout. |
 
-設定の下に操作の効果を表示します。「適用」がある項目はボタンで書き込みます。マウスのモードとキーボードのスイッチは選択時に反映されます。デバイスの応答を読み戻して変更を確認します。起動引数 `--mouse-buttons`、`--a50x`、`--a50x-eq`、`--k70max`、`--k70max-macros`、`--k70max-rgb` で各画面を直接開けます。
+Check **Device Manager → Properties → Details → Hardware Ids** for the VID and PID. Other firmware versions and keyboard layouts may behave differently. This is an independent project. The manufacturers do not sponsor it.
 
-## ボタン・マクロ・キー別RGB
+## Build on Windows x64
 
-- マウスの「ボタン割り当て」で保存先を選び、5個のボタンの操作をまとめて編集します。「マウスに保存」は該当プロファイルを更新します。「このプロファイルを使う」は本体をオンボードモードにして、そのプロファイルのDPIなども呼び出します。元のホストモードへもこの画面から戻せます。
-- K70 MAXの「マクロ」で「このPCに保存」を選び、PC側のマクロを有効にすると、Prism Hub起動中にK70 MAXの入力を識別して実行します。例は `Ctrl+C, 150ms, Ctrl+V` です。開始キー本来の入力も対象アプリに届きます。
-- 「キー別RGB」で日本語配列のキーを選び、色を編集します。キー間で色をコピーでき、「編集を戻す」で最後にPCへ保存した配色に戻せます。「キーボードに適用」を押したときに配色全体を直接USBで送ります。「本体の照明に戻す」はオンボード照明に切り替えます。編集中の色を起動時に自動送信することはありません。
-- 保存済みのマクロと最後に適用した配色は、Windowsユーザーごとの `%LOCALAPPDATA%/Prism Hub` に保存します。
+Install [Visual Studio Build Tools](https://visualstudio.microsoft.com/downloads/) with **Desktop development with C++** and a Windows SDK, then install [Rust via rustup](https://rustup.rs/). Run these commands in PowerShell with Git installed.
 
-## 本体マクロと通知領域
+```powershell
+git clone https://github.com/Thruds/prism-mouse-hub.git
+cd prism-mouse-hub
+rustup toolchain install 1.95.0-x86_64-pc-windows-msvc --profile minimal
+cargo +1.95.0-x86_64-pc-windows-msvc test --locked --release
+cargo +1.95.0-x86_64-pc-windows-msvc build --locked --release
+.\target\release\prism-mouse.exe
+```
 
-K70 MAXの「マクロ」で開始キーと操作列を指定し、「キーボード本体に保存」を押すと、使用中の本体プロファイルの記録済みマクロを更新します。初めて割り当てるキーは、画面内の「新しい開始キーを本体に登録する」に従ってキーボードで一度記録してください。本体マクロはPrism Hubが完全終了していても動作し、開始キーの入力を置き換えます。「このPCに保存」は従来のWindows側のマクロ用です。
+The default tests skip hardware and OS input tests. Keep them skipped for routine builds. If Japanese text appears as squares, install Japanese supplemental fonts in Windows.
 
-最小化または閉じるボタンでPrism Hubを通知領域に格納します。青いPのアイコンをクリックすると画面に戻ります。終了するときはアイコンを右クリックし「完全に終了」を選びます。
+## First session
 
-## ビルド
+1. Connect the device and close other settings tools. Press **Ctrl+1** for the mouse, **Ctrl+2** for the headset or **Ctrl+3** for the keyboard.
+2. Press **F5** (再読み込み) to read the current values. The left panel (読み取り値) shows the last reading. Reloading can discard pending edits. Record your original settings before making changes.
+3. Start with one change. **適用** means Apply. Mouse mode changes and keyboard switches can take effect immediately. A keyboard polling rate change briefly reconnects the keyboard. Reload to check the result.
+4. Closing the window sends the app to the tray. Right-click the blue **P** and select **完全に終了** to quit.
 
-Windows x64、MSVC Build Tools、Rust 1.95でビルドします。日本語フォントはWindowsのBIZ UDゴシックを優先し、未導入の場合は游ゴシック、メイリオ、MS ゴシックの順に探します。
+### Macros and local files
 
-    cargo +1.95.0 build --release --locked
-    cargo +1.95.0 test --release --locked
+PC macros run while Prism Hub is open, including in the tray. The original trigger key still reaches the foreground app. Try a harmless sequence in an empty text editor first. Saving to the keyboard replaces an existing recording on the active profile and persists after exit. Keep a copy of the original sequence.
 
-生成物は `target/release/prism-mouse.exe` です。通常のテストは実機に書き込みません。`#[ignore]` 付きのテストには対応する実機が必要です。設定を変更したままにするテストもあるため、実行前に対象と操作を確認してください。
+The app stores PC macros in `k70-macros.json` and the last applied palette in `k70-jis.rgb` under `%LOCALAPPDATA%\Prism Hub`. Keep personal macros out of issue reports.
 
-## 参照・ライセンス
+## Development
 
-アイコンはRadix Icons、ボタン・スライダー・スイッチはRadix Themes 3.2.1を使用しています。透過素材とライセンスは `assets`、生成コードは `design/render_controls.py` にあります。ボタンなどの画像は可逆圧縮して実行ファイルに同梱し、起動時に一度だけ展開します。
+For a device report, include your Windows version, build commit, connection type and what you saw before and after reloading. [The contributor guide](CONTRIBUTING.md) maps each device to its Rust modules and explains how to test without writing to hardware.
 
-[Radix Themes](https://www.radix-ui.com/themes) ・ [HID++](https://github.com/Logitech/cpg-docs) ・ [Windows Core Audio](https://learn.microsoft.com/windows/win32/coreaudio/endpointvolume-api) ・ [ckb-next](https://github.com/ckb-next/ckb-next) ・ [OpenLinkHub](https://github.com/jurkovic-nikola/OpenLinkHub) ・ [ASTRO EQ通信の参考資料](https://github.com/clorch90/astro-a50-linux)
+## License
+
+Prism Hub’s original source code is available under the [MIT License](LICENSE). See [third-party materials](THIRD_PARTY.md) for the WorkOS artwork, dependencies and protocol references.

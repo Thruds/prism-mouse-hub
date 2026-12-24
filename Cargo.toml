@@ -2,6 +2,11 @@
 name = "prism-mouse"
 version = "0.1.0"
 edition = "2021"
+description = "Windows settings for PRO X SUPERLIGHT 2, ASTRO A50 X and K70 MAX"
+repository = "https://github.com/Thruds/prism-mouse-hub"
+license = "MIT"
+readme = "README.md"
+
 [dependencies]
 eframe = { version = "0.31", default-features = false, features = ["default_fonts", "glow"] }
 hidapi = "2.6"
