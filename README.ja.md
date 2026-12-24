@@ -51,6 +51,8 @@ Windows x64、MSVC Build Tools、Rust 1.95でビルドします。日本語フ�
 
 ## 参照・ライセンス
 
+Prism Hub独自のソースコードには[MITライセンス](LICENSE)を適用します。同梱素材と依存ライブラリについては[第三者のライセンスと参照資料](THIRD_PARTY.md)をご覧ください。
+
 アイコンはRadix Icons、ボタン・スライダー・スイッチはRadix Themes 3.2.1を使用しています。透過素材とライセンスは `assets`、生成コードは `design/render_controls.py` にあります。ボタンなどの画像は可逆圧縮して実行ファイルに同梱し、起動時に一度だけ展開します。
 
 [Radix Themes](https://www.radix-ui.com/themes) ・ [HID++](https://github.com/Logitech/cpg-docs) ・ [Windows Core Audio](https://learn.microsoft.com/windows/win32/coreaudio/endpointvolume-api) ・ [ckb-next](https://github.com/ckb-next/ckb-next) ・ [OpenLinkHub](https://github.com/jurkovic-nikola/OpenLinkHub) ・ [ASTRO EQ通信の参考資料](https://github.com/clorch90/astro-a50-linux)

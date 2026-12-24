@@ -50,4 +50,6 @@ The app stores PC macros in `k70-macros.json` and the last applied palette in `k
 
 For a device report, include your Windows version, build commit, connection type and what you saw before and after reloading. [The contributor guide](CONTRIBUTING.md) maps each device to its Rust modules and explains how to test without writing to hardware.
 
-[Third-party assets and protocol references](THIRD_PARTY.md)
+## License
+
+Prism Hub’s original source code is available under the [MIT License](LICENSE). See [third-party materials](THIRD_PARTY.md) for the WorkOS artwork, dependencies and protocol references.
